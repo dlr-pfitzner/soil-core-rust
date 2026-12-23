@@ -157,6 +157,21 @@ Three optimized runs used the same 30-sample settings as the immediate `main` ba
 
 The optimized central values are approximately 5–7% lower for batch append, 3–12% lower for single append, and 3–7% lower for the 100-device total. Other limits and unchanged read/backfill workloads varied too much between runs for a reliable conclusion, so no improvement is claimed for them. These remain preliminary local measurements rather than a universal performance guarantee.
 
+### Primitive file-write roundtrips
+
+File writes still encode every sample and normalize each timestamp with the same file-seconds conversion. Null, integer, double, string, data and path values now clone the value instead of decoding their own output; lists and maps retain the full decode for nested name normalization. Public APIs and file formats are unchanged.
+
+Three baseline and five optimized runs used the same 30-sample settings, including two immediately alternating A/B pairs. Central Criterion estimates ranged as follows:
+
+| Configuration | Baseline, three runs | Optimized, five runs |
+| --- | ---: | ---: |
+| Unlimited, batch append of 10,000 | 3.7074–3.8033 ms | 2.3104–2.9553 ms |
+| 4 KiB, batch append of 10,000 | 20.128–20.801 ms | 19.085–19.747 ms |
+| 64 KiB, batch append of 10,000 | 4.6039–5.0218 ms | 3.3622–3.9221 ms |
+| 1 MiB, batch append of 10,000 | 3.4749–3.7658 ms | 2.4114–3.2255 ms |
+
+The ranges do not overlap. In the two alternating control pairs, central reductions were 33.1–39.3% unlimited, 3.3–6.1% at 4 KiB, 23.2–33.0% at 64 KiB and 14.6–27.6% at 1 MiB. Single-sample appends and 100-device totals remained inconsistent across configurations and controls, so no improvement is claimed for those workloads. These remain preliminary local measurements rather than cross-language results or a universal performance guarantee.
+
 ## Loopback network results
 
 Environment: the same Rust 1.100.1, Linux x86_64, Intel Xeon Platinum 8581C and Criterion 0.5.1 setup as above, optimized bench profile, TCP over `127.0.0.1`. Each iteration includes connection setup. Independent writes are chunked to 128 samples; large reads use automatic response splitting.

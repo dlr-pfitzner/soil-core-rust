@@ -2,10 +2,25 @@ use bytes::{Bytes, BytesMut};
 
 use crate::encoding::BinaryEncoding;
 use crate::storage::StorageError;
-use crate::{Sample, Timestamp};
+use crate::{Sample, Timestamp, Value};
 
 pub(crate) const REFERENCE_DATE_SECONDS: f64 = 978_307_200.0;
 const HEADER_LEN: usize = 12;
+
+fn required_timestamp(sample: &Sample) -> Result<Timestamp, StorageError> {
+    sample.timestamp.ok_or_else(|| {
+        StorageError::InvalidData("cannot encode a sample without a timestamp".to_owned())
+    })
+}
+
+fn file_seconds(timestamp: Timestamp) -> f64 {
+    timestamp.as_unix_seconds() - REFERENCE_DATE_SECONDS
+}
+
+fn timestamp_from_file_seconds(seconds: f64) -> Result<Timestamp, StorageError> {
+    Timestamp::from_unix_seconds(seconds + REFERENCE_DATE_SECONDS)
+        .map_err(|error| StorageError::Codec(error.to_string()))
+}
 
 pub(crate) struct BinarySampleFileFormat {
     encoding: BinaryEncoding,
@@ -25,9 +40,7 @@ impl BinarySampleFileFormat {
     }
 
     pub(crate) fn encode_sample(&self, sample: &Sample) -> Result<Bytes, StorageError> {
-        let timestamp = sample.timestamp.ok_or_else(|| {
-            StorageError::InvalidData("cannot encode a sample without a timestamp".to_owned())
-        })?;
+        let timestamp = required_timestamp(sample)?;
         let value = self
             .encoding
             .encode_value(&sample.value)
@@ -35,7 +48,7 @@ impl BinarySampleFileFormat {
         let count = u32::try_from(value.len()).map_err(|_| {
             StorageError::InvalidData("encoded value exceeds the 32-bit file length".to_owned())
         })?;
-        let seconds = timestamp.as_unix_seconds() - REFERENCE_DATE_SECONDS;
+        let seconds = file_seconds(timestamp);
         let mut encoded = BytesMut::with_capacity(HEADER_LEN + value.len());
         encoded.extend_from_slice(&seconds.to_le_bytes());
         encoded.extend_from_slice(&count.to_le_bytes());
@@ -56,7 +69,7 @@ impl BinarySampleFileFormat {
             time_bytes.copy_from_slice(&data[index..index + 8]);
             let mut count_bytes = [0; 4];
             count_bytes.copy_from_slice(&data[index + 8..index + HEADER_LEN]);
-            let seconds = f64::from_le_bytes(time_bytes) + REFERENCE_DATE_SECONDS;
+            let seconds = f64::from_le_bytes(time_bytes);
             let count = u32::from_le_bytes(count_bytes) as usize;
             index += HEADER_LEN;
             let end = index.checked_add(count).ok_or_else(|| {
@@ -71,8 +84,7 @@ impl BinarySampleFileFormat {
                 .encoding
                 .decode_value(data.slice(index..end))
                 .map_err(|error| StorageError::Codec(error.to_string()))?;
-            let timestamp = Timestamp::from_unix_seconds(seconds)
-                .map_err(|error| StorageError::Codec(error.to_string()))?;
+            let timestamp = timestamp_from_file_seconds(seconds)?;
             samples.push(Sample::new(value, Some(timestamp)));
             index = end;
         }
@@ -84,6 +96,18 @@ impl BinarySampleFileFormat {
         sample: &Sample,
     ) -> Result<(Sample, Bytes), StorageError> {
         let encoded = self.encode_sample(sample)?;
+        if matches!(
+            &sample.value,
+            Value::Null
+                | Value::Integer(_)
+                | Value::Double(_)
+                | Value::String(_)
+                | Value::Data(_)
+                | Value::Path(_)
+        ) {
+            let timestamp = timestamp_from_file_seconds(file_seconds(required_timestamp(sample)?))?;
+            return Ok((Sample::new(sample.value.clone(), Some(timestamp)), encoded));
+        }
         let mut decoded = self.decode_samples(encoded.clone())?;
         if decoded.len() != 1 {
             return Err(StorageError::InvalidData(
@@ -96,6 +120,8 @@ impl BinarySampleFileFormat {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use bytes::Bytes;
 
     use super::BinarySampleFileFormat;
@@ -103,6 +129,13 @@ mod tests {
 
     fn time(seconds: f64) -> Timestamp {
         Timestamp::from_unix_seconds(seconds).unwrap()
+    }
+
+    fn decoding_roundtrip(format: &BinarySampleFileFormat, sample: &Sample) -> (Sample, Bytes) {
+        let encoded = format.encode_sample(sample).unwrap();
+        let mut decoded = format.decode_samples(encoded.clone()).unwrap();
+        assert_eq!(decoded.len(), 1);
+        (decoded.remove(0), encoded)
     }
 
     #[test]
@@ -142,6 +175,92 @@ mod tests {
             .concat()
             .into();
         assert_eq!(format.decode_samples(encoded).unwrap(), samples);
+    }
+
+    #[test]
+    fn direct_roundtrip_matches_decoding_for_primitive_values() {
+        let format = BinarySampleFileFormat::new();
+        let values = vec![
+            Value::Null,
+            Value::Integer(-5),
+            Value::Double(1.5),
+            Value::String("two\nlines 🌱".to_owned()),
+            Value::Data(Bytes::from_static(&[0, 255])),
+            Value::Path(Path::from(["a", "b"])),
+        ];
+        let timestamps = [
+            Timestamp::MIN_UNIX_MICROS,
+            -1,
+            0,
+            1_700_000_000_000_001,
+            Timestamp::MAX_UNIX_MICROS,
+        ];
+
+        for value in values {
+            for micros in timestamps {
+                let sample = Sample::new(value.clone(), Some(Timestamp::from_unix_micros(micros)));
+                assert_eq!(
+                    format.roundtrip_sample(&sample).unwrap(),
+                    decoding_roundtrip(&format, &sample),
+                    "value={value:?}, micros={micros}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_roundtrip_preserves_double_bits() {
+        let format = BinarySampleFileFormat::new();
+        let bits = [
+            0,
+            1 << 63,
+            f64::NAN.to_bits(),
+            f64::INFINITY.to_bits(),
+            f64::NEG_INFINITY.to_bits(),
+            0x7ff8_0000_0000_0001,
+        ];
+
+        for bits in bits {
+            let sample = Sample::new(
+                Value::Double(f64::from_bits(bits)),
+                Some(Timestamp::from_unix_micros(1_700_000_000_000_001)),
+            );
+            let (actual, actual_encoded) = format.roundtrip_sample(&sample).unwrap();
+            let (expected, expected_encoded) = decoding_roundtrip(&format, &sample);
+            let Value::Double(actual) = actual.value else {
+                panic!("double roundtrip changed the value type");
+            };
+            let Value::Double(expected) = expected.value else {
+                panic!("double reference roundtrip changed the value type");
+            };
+            assert_eq!(actual.to_bits(), bits);
+            assert_eq!(actual.to_bits(), expected.to_bits());
+            assert_eq!(actual_encoded, expected_encoded);
+        }
+    }
+
+    #[test]
+    fn roundtrip_normalizes_nested_map_names() {
+        let format = BinarySampleFileFormat::new();
+        let sample = Sample::new(
+            Value::Map(BTreeMap::from([(
+                "e\u{301}".to_owned(),
+                Value::List(vec![Value::Map(BTreeMap::from([(
+                    "inner-e\u{301}".to_owned(),
+                    Value::Integer(2),
+                )]))]),
+            )])),
+            Some(time(1000.0)),
+        );
+        let (decoded, _) = format.roundtrip_sample(&sample).unwrap();
+        let expected = Sample::new(
+            Value::map([(
+                "\u{e9}",
+                Value::List(vec![Value::map([("inner-\u{e9}", Value::Integer(2))])]),
+            )]),
+            sample.timestamp,
+        );
+        assert_eq!(decoded, expected);
     }
 
     #[test]
