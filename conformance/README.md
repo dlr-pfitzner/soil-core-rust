@@ -60,6 +60,33 @@ python3 conformance/storage_live_python.py \
 
 The modes `rust-server` and `python-server` can also be run independently. CI executes both directions with the pinned Python reference.
 
+## Subscription vectors
+
+`vectors/subscriptions.json` contains eight rule sequences generated with the pinned Python `SubscriptionTree`. They cover depth boundaries, scoped exclusions, depth and path overrides, same-path replacement, exact and subtree clearing, and reduction relative to an update path. `crates/soil-core/tests/subscription_conformance.rs` independently applies the same operations and compares both `is_subscribed` and reduced trees.
+
+```bash
+python3 conformance/subscription_python_reference.py \
+  --python-core /path/to/soil-core-python \
+  --vectors conformance/vectors/subscriptions.json \
+  --check
+```
+
+Use `--generate` instead of `--check` only for a deliberate vector update.
+
+## Live subscription interoperability
+
+`subscriptions_live_python.py` runs the same include/write/read/exclude/clear/delete scenario over real loopback TCP in both directions. It verifies matching echoes, filtered updates, response/update separation, no deletion update and no initial snapshot. A second Rust-hosted scenario connects two Python subscribers to one shared storage and verifies independent rules, echoes and clear isolation. Dependent steps are allowed to settle because SOIL does not guarantee processing order or acknowledgements.
+
+```bash
+cargo build --bin soil-subscription-node
+python3 conformance/subscriptions_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-subscription-node \
+  --mode all
+```
+
+The modes `rust-server` and `python-server` can be run independently. CI executes both directions with the pinned Python reference.
+
 ## Matched Rust/Python benchmarks
 
 `benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core. Both sides use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. The Python host uses 5,957 samples per response message, calculated from the binary wire size and newest-first query order at the default workload. At 6,000 samples both implementations therefore split the response into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test keeps this boundary synchronized with the runner. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
@@ -88,4 +115,4 @@ uv tool run ruff check conformance
 - JSON and Compact JSON vectors
 - Invalid and non-canonical inputs with expected acceptance or rejection
 - Java and Swift runners
-- Subscriptions and reconnect lifecycle cases
+- Reconnect lifecycle cases
