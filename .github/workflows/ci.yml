@@ -62,3 +62,21 @@ jobs:
       - run: python conformance/file_storage_live_python.py --rust-binary target/debug/soil-storage-node
       - run: python conformance/subscriptions_live_python.py --rust-binary target/debug/soil-subscription-node --mode all
       - run: python conformance/benchmark_compare.py --rust-binary target/debug/soil-benchmark --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
+
+  java-interop:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: DLR-RB/soil-core-java
+          ref: 6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9
+          path: java-core
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --bin soil-codec --bin soil-storage-node
+      - run: python3 conformance/java_interop.py --java-core java-core --vectors conformance/vectors/binary.json --rust-cli target/debug/soil-codec --rust-binary target/debug/soil-storage-node --mode all

@@ -56,10 +56,11 @@ The first vertical slice contains:
 - Size-aware response splitting with standard Data messages and per-chunk TCP backpressure
 - `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
+- Java binary codec and `InMemoryStorage` interoperability over loopback TCP in both directions, including 6,000-sample split responses
 - Hierarchical subscriptions with scoped exclusions, depth limits, rule clearing, trimmed updates without request IDs and per-connection isolation
 - Shared observable storage with independent client queues, echoes and slow-client disconnects instead of head-of-line blocking for other clients
 - Hosted and remote observable storage with response/update demultiplexing and live Python interoperability in both directions
-- 18 binary vectors checked in both directions, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
+- 18 binary vectors checked in both directions with Python and through Java/Rust decode/re-encode, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, memory/file storage operations, segmented selective reads and end-to-end network workloads
 - A matched Rust/Python benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
 - Ruff linting for the Python conformance tools
@@ -102,6 +103,18 @@ python3 conformance/file_storage_python.py \
 python3 conformance/file_storage_live_python.py \
   --python-core /path/to/soil-core-python \
   --rust-binary target/debug/soil-storage-node
+```
+
+Run the Java interoperability check with Java 21+, Maven and a local Java core checkout at the pinned commit:
+
+```bash
+cargo build --bin soil-codec --bin soil-storage-node
+python3 conformance/java_interop.py \
+  --java-core /path/to/soil-core-java \
+  --vectors conformance/vectors/binary.json \
+  --rust-cli target/debug/soil-codec \
+  --rust-binary target/debug/soil-storage-node \
+  --mode all
 ```
 
 See [the implementation status](docs/status.md), [the compatibility profile](docs/compatibility.md), [the conformance suite](conformance/README.md) and [the benchmark plan](docs/benchmarks.md) for scope, reference commits and commands.

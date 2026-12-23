@@ -107,6 +107,25 @@ async fn serve_with_storage(
     Ok(())
 }
 
+async fn read_until(
+    remote: &RemoteStorage,
+    path: &Path,
+    expected: usize,
+) -> Result<SampleTree, Box<dyn std::error::Error>> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let result = remote.read(Query::new(path.clone())).await?;
+        let count = result.total_samples();
+        if count == expected {
+            return Ok(result);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("timed out waiting for {expected} samples, got {count}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 async fn client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     let stream = TcpStream::connect(address).await?;
     let remote = RemoteStorage::new(
@@ -116,10 +135,10 @@ async fn client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     );
     let path = Path::from(["interop"]);
     remote.accept(scenario_tree(), path.clone()).await?;
-    let result = remote.read(Query::new(path.clone())).await?;
+    let result = read_until(&remote, &path, 3).await?;
     println!("{}", tree_json(&result));
     remote.delete(Query::new(path.clone())).await?;
-    let result = remote.read(Query::new(path)).await?;
+    let result = read_until(&remote, &path, 0).await?;
     println!("{}", result.total_samples());
     Ok(())
 }
@@ -148,10 +167,10 @@ async fn large_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     );
     let path = Path::from(["interop-large"]);
     write_large(&remote, &path).await?;
-    let result = remote.read(Query::new(path.clone())).await?;
+    let result = read_until(&remote, &path, LARGE_SAMPLES as usize).await?;
     println!("{}", large_summary(&result));
     remote.delete(Query::new(path.clone())).await?;
-    let result = remote.read(Query::new(path)).await?;
+    let result = read_until(&remote, &path, 0).await?;
     println!("{}", result.total_samples());
     Ok(())
 }
