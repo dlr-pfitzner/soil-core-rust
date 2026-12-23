@@ -10,6 +10,7 @@ use soil_core::storage::{FileStorage, Query};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 
 const BASE_MICROS: i64 = 1_700_000_000_000_000;
+const SEGMENT_MAXIMUM: u64 = 256;
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 struct TestDirectory(PathBuf);
@@ -48,6 +49,18 @@ fn sample_tree(start: i64, count: i64) -> SampleTree {
     SampleTree::new(samples, BTreeMap::new())
 }
 
+fn segmented_sample_tree(start: i64, count: i64) -> SampleTree {
+    let samples = (start..start + count)
+        .map(|index| {
+            Sample::new(
+                Value::Integer(index),
+                Some(Timestamp::from_unix_micros(BASE_MICROS + index * 1000)),
+            )
+        })
+        .collect();
+    SampleTree::new(samples, BTreeMap::new())
+}
+
 fn empty_storage() -> (TestDirectory, FileStorage) {
     let temporary = TestDirectory::new();
     let storage = FileStorage::new(temporary.0.join("data"));
@@ -66,6 +79,25 @@ fn filled_storage(count: i64) -> (TestDirectory, FileStorage) {
     (temporary, storage)
 }
 
+fn empty_segmented_storage() -> (TestDirectory, FileStorage) {
+    let temporary = TestDirectory::new();
+    let storage =
+        FileStorage::with_maximum_file_size(temporary.0.join("data"), SEGMENT_MAXIMUM).unwrap();
+    (temporary, storage)
+}
+
+fn filled_segmented_storage(count: i64) -> (TestDirectory, FileStorage) {
+    let (temporary, storage) = empty_segmented_storage();
+    storage
+        .accept_at(
+            &segmented_sample_tree(0, count),
+            &Path::from(["a"]),
+            Timestamp::from_unix_micros(BASE_MICROS + count * 1000 + 1000),
+        )
+        .unwrap();
+    (temporary, storage)
+}
+
 fn benchmark(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("file_storage");
     let path = Path::from(["a"]);
@@ -74,11 +106,11 @@ fn benchmark(criterion: &mut Criterion) {
     group.bench_function("batch_append_1000", |bencher| {
         bencher.iter_batched(
             empty_storage,
-            |(_temporary, storage)| {
+            |(temporary, storage)| {
                 storage
                     .accept_at(black_box(&batch), black_box(&path), now)
                     .unwrap();
-                black_box(storage)
+                black_box((temporary, storage))
             },
             BatchSize::SmallInput,
         )
@@ -87,11 +119,11 @@ fn benchmark(criterion: &mut Criterion) {
     group.bench_function("append_1", |bencher| {
         bencher.iter_batched(
             || filled_storage(999),
-            |(_temporary, storage)| {
+            |(temporary, storage)| {
                 storage
                     .accept_at(black_box(&append), black_box(&path), now)
                     .unwrap();
-                black_box(storage)
+                black_box((temporary, storage))
             },
             BatchSize::SmallInput,
         )
@@ -100,7 +132,10 @@ fn benchmark(criterion: &mut Criterion) {
     group.bench_function("query_all_1000", |bencher| {
         bencher.iter_batched(
             || filled_storage(1000),
-            |(_temporary, storage)| black_box(storage.read(black_box(&query)).unwrap()),
+            |(temporary, storage)| {
+                let tree = storage.read(black_box(&query)).unwrap();
+                black_box((temporary, tree))
+            },
             BatchSize::SmallInput,
         )
     });
@@ -111,11 +146,70 @@ fn benchmark(criterion: &mut Criterion) {
     group.bench_function("backfill_rewrite_1000", |bencher| {
         bencher.iter_batched(
             || filled_storage(1000),
-            |(_temporary, storage)| {
+            |(temporary, storage)| {
                 storage
                     .accept_at(black_box(&backfill), black_box(&path), now)
                     .unwrap();
-                black_box(storage)
+                black_box((temporary, storage))
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    let segmented_batch = segmented_sample_tree(0, 1000);
+    group.bench_function("segmented_batch_append_1000", |bencher| {
+        bencher.iter_batched(
+            empty_segmented_storage,
+            |(temporary, storage)| {
+                storage
+                    .accept_at(black_box(&segmented_batch), black_box(&path), now)
+                    .unwrap();
+                black_box((temporary, storage))
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    let segmented_append = segmented_sample_tree(999, 1);
+    group.bench_function("segmented_append_1", |bencher| {
+        bencher.iter_batched(
+            || filled_segmented_storage(999),
+            |(temporary, storage)| {
+                storage
+                    .accept_at(black_box(&segmented_append), black_box(&path), now)
+                    .unwrap();
+                black_box((temporary, storage))
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    group.bench_function("segmented_query_all_1000", |bencher| {
+        bencher.iter_batched(
+            || filled_segmented_storage(1000),
+            |(temporary, storage)| {
+                let tree = storage.read(black_box(&query)).unwrap();
+                black_box((temporary, tree))
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    let selective_query = Query::new(path.clone()).with_count(Some(100));
+    group.bench_function("segmented_query_recent_100", |bencher| {
+        bencher.iter_batched(
+            || filled_segmented_storage(1000),
+            |(temporary, storage)| {
+                let tree = storage.read(black_box(&selective_query)).unwrap();
+                black_box((temporary, tree))
+            },
+            BatchSize::SmallInput,
+        )
+    });
+    group.bench_function("segmented_backfill_1000", |bencher| {
+        bencher.iter_batched(
+            || filled_segmented_storage(1000),
+            |(temporary, storage)| {
+                storage
+                    .accept_at(black_box(&backfill), black_box(&path), now)
+                    .unwrap();
+                black_box((temporary, storage))
             },
             BatchSize::SmallInput,
         )

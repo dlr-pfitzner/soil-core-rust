@@ -4,7 +4,7 @@ use crate::encoding::BinaryEncoding;
 use crate::storage::StorageError;
 use crate::{Sample, Timestamp};
 
-const REFERENCE_DATE_SECONDS: f64 = 978_307_200.0;
+pub(crate) const REFERENCE_DATE_SECONDS: f64 = 978_307_200.0;
 const HEADER_LEN: usize = 12;
 
 pub(crate) struct BinarySampleFileFormat {

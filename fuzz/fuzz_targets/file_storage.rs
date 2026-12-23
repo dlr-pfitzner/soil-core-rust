@@ -36,7 +36,7 @@ impl Drop for TestDirectory {
     }
 }
 
-fuzz_target!(|data: &[u8]| {
+fn exercise_single_file(data: &[u8]) {
     let directory = TestDirectory::new();
     let node = directory.0.join("node");
     fs::create_dir(&node).unwrap();
@@ -59,4 +59,46 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(fs::read_dir(&node).unwrap().count(), 1);
     }
     let _ = storage.read(&query);
+}
+
+fn exercise_segments(data: &[u8]) {
+    let directory = TestDirectory::new();
+    let node = directory.0.join("node");
+    fs::create_dir(&node).unwrap();
+    let first = node.join("samples.bin");
+    let newest = node.join("samples-1700000000.000.bin");
+    let newest_data = data.iter().rev().copied().collect::<Vec<_>>();
+    fs::write(&first, data).unwrap();
+    fs::write(&newest, &newest_data).unwrap();
+
+    let storage = FileStorage::new(&directory.0);
+    let path = Path::from(["node"]);
+    let _ = storage.read(&Query::new(path.clone()));
+    let newest_query = Query::new(path.clone()).with_range(
+        Some(Timestamp::from_unix_seconds(1_700_000_000.0).unwrap()),
+        None,
+    );
+    let newest_readable = storage.read(&newest_query).is_ok();
+    let result = storage.accept(
+        &SampleTree::of_value(
+            Value::Integer(1),
+            Some(Timestamp::from_unix_micros(Timestamp::MAX_UNIX_MICROS)),
+        ),
+        &path,
+    );
+    if newest_readable {
+        result.unwrap();
+        assert_eq!(fs::read(&first).unwrap(), data);
+    } else {
+        assert!(result.is_err());
+        assert_eq!(fs::read(&first).unwrap(), data);
+        assert_eq!(fs::read(&newest).unwrap(), newest_data);
+    }
+    assert_eq!(fs::read_dir(&node).unwrap().count(), 2);
+    let _ = storage.read(&Query::new(path));
+}
+
+fuzz_target!(|data: &[u8]| {
+    exercise_single_file(data);
+    exercise_segments(data);
 });

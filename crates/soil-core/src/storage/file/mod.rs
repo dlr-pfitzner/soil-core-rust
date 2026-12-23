@@ -1,5 +1,6 @@
 mod format;
 mod naming;
+mod segments;
 mod storage;
 
 #[cfg(test)]

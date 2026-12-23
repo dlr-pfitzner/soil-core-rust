@@ -1,12 +1,13 @@
 use std::fs;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 
 use super::FileStorage;
+use super::format::BinarySampleFileFormat;
 use super::test_support::{TestDirectory, example_tree, pruned, time, values};
 use crate::components::{Provider, Storage};
 use crate::storage::{MemoryStorage, Query, StorageError};
-use crate::{Path, SampleTree, Value};
+use crate::{Path, Sample, SampleTree, Value};
 
 #[test]
 fn all_value_types_and_special_paths_survive_reopen() {
@@ -272,10 +273,7 @@ fn corrupted_and_segmented_files_are_not_overwritten() {
     let segment_file = segmented_directory.join("samples-1.000.bin");
     let original = fs::read(&sample_file).unwrap();
     fs::write(&segment_file, b"segment").unwrap();
-    assert!(matches!(
-        segmented.read(&Query::new(segmented_path.clone())),
-        Err(StorageError::Unsupported(_))
-    ));
+    assert!(segmented.read(&Query::new(segmented_path.clone())).is_err());
     assert!(
         segmented
             .accept_at(
@@ -287,6 +285,389 @@ fn corrupted_and_segmented_files_are_not_overwritten() {
     );
     assert_eq!(fs::read(&sample_file).unwrap(), original);
     assert_eq!(fs::read(&segment_file).unwrap(), b"segment");
+}
+
+#[test]
+fn segmented_reads_preserve_query_order_and_limits() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory().join("node");
+    write_test_segment(&directory, "samples.bin", &[(0.5, 0)]);
+    write_test_segment(&directory, "samples-1.000.bin", &[(1.0, 1), (1.5, 2)]);
+    write_test_segment(&directory, "samples-2.000.bin", &[(2.0, 3)]);
+    write_test_segment(&directory, "samples-3.000.bin", &[(3.0, 4)]);
+    let storage = FileStorage::new(temporary.storage_directory());
+    let path = Path::from(["node"]);
+
+    let newest = storage
+        .read(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(3)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&newest), vec![4, 3, 2]);
+
+    let ascending = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(0.0)), Some(time(2.5)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&ascending), vec![0, 1, 2, 3]);
+
+    let descending = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(2.5)), Some(time(0.5)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&descending), vec![3, 2, 1, 0]);
+
+    let empty = storage
+        .read(&Query::new(path).with_depth(Some(0)).with_count(Some(0)))
+        .unwrap();
+    assert!(empty.samples.is_empty());
+}
+
+#[test]
+fn segmented_reads_only_decode_overlapping_segments() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory().join("node");
+    write_test_segment(&directory, "samples.bin", &[(0.5, 0)]);
+    write_test_segment(&directory, "samples-1.000.bin", &[(1.0, 1), (1.5, 2)]);
+    fs::write(directory.join("samples-2.000.bin"), b"corrupt").unwrap();
+    fs::write(directory.join("samples-3.000.bin"), b"corrupt").unwrap();
+    let storage = FileStorage::new(temporary.storage_directory());
+    let path = Path::from(["node"]);
+
+    let unaffected = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(0.0)), Some(time(1.5)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&unaffected), vec![0, 1, 2]);
+    assert!(
+        storage
+            .read(&Query::new(path.clone()).with_depth(Some(0)))
+            .is_err()
+    );
+    assert!(
+        storage
+            .read(
+                &Query::new(path.clone())
+                    .with_range(Some(time(1.5)), Some(time(2.5)))
+                    .with_depth(Some(0)),
+            )
+            .is_err()
+    );
+    let empty = storage
+        .read(&Query::new(path).with_depth(Some(0)).with_count(Some(0)))
+        .unwrap();
+    assert!(empty.samples.is_empty());
+}
+
+#[test]
+fn covered_corrupt_segments_are_deleted_without_reading() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let directory = root.join("node");
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 0..6 {
+        accept_value(&storage, &path, index, 1_764_240_000.0 + index as f64).unwrap();
+    }
+    fs::write(directory.join("samples-1764240002.000.bin"), [0xff]).unwrap();
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    storage
+        .delete(&Query::new(path.clone()).with_count(Some(0)))
+        .unwrap();
+    assert!(directory.join("samples-1764240002.000.bin").exists());
+
+    let newest = storage
+        .read(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(1)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&newest), vec![5]);
+    let before = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(None, Some(time(1_764_240_001.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&before), vec![1, 0]);
+    let after = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(1_764_240_004.0)), None)
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&after), vec![5]);
+    assert!(storage.read(&Query::new(path.clone())).is_err());
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_range(Some(time(1_764_240_000.5)), Some(time(1_764_240_004.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(
+        file_names(&directory),
+        vec!["samples-1764240004.000.bin", "samples.bin"]
+    );
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(0), Value::Integer(5)]
+    );
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_range(None, Some(time(1_764_240_000.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    accept_value(&storage, &path, -1, 1_764_239_999.0).unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(-1), Value::Integer(5)]
+    );
+    assert_eq!(
+        file_names(&directory),
+        vec!["samples-1764240004.000.bin", "samples.bin"]
+    );
+}
+
+#[test]
+fn limited_delete_selects_across_segments_in_query_order() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 0..6 {
+        accept_value(&storage, &path, index, index as f64).unwrap();
+    }
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_range(Some(time(0.0)), None)
+                .with_depth(Some(0))
+                .with_count(Some(2)),
+        )
+        .unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![
+            Value::Integer(0),
+            Value::Integer(3),
+            Value::Integer(4),
+            Value::Integer(5),
+        ]
+    );
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(2)),
+        )
+        .unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(0), Value::Integer(3)]
+    );
+    let reopened = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    assert_eq!(
+        values(&reopened, &path),
+        vec![Value::Integer(0), Value::Integer(3)]
+    );
+}
+
+#[test]
+fn appending_rolls_over_into_canonical_segments() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let directory = root.join("node");
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 0..5 {
+        accept_value(
+            &storage,
+            &path,
+            index,
+            1_764_240_000.0 + index as f64 + 0.25,
+        )
+        .unwrap();
+    }
+
+    assert_eq!(
+        file_names(&directory),
+        vec![
+            "samples-1764240002.250.bin",
+            "samples-1764240004.250.bin",
+            "samples.bin",
+        ]
+    );
+    for name in file_names(&directory) {
+        assert!(fs::metadata(directory.join(name)).unwrap().len() <= 30);
+    }
+    assert_eq!(
+        values(&storage, &path),
+        (0..5).map(Value::Integer).collect::<Vec<_>>()
+    );
+    let reopened = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    assert_eq!(
+        values(&reopened, &path),
+        (0..5).map(Value::Integer).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn one_millisecond_is_not_split_and_allows_soft_limit_overflow() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 0..5 {
+        accept_value(
+            &storage,
+            &path,
+            index,
+            1_764_240_000.0 + index as f64 / 10_000.0,
+        )
+        .unwrap();
+    }
+
+    assert_eq!(file_names(&root.join("node")), vec!["samples.bin"]);
+    assert!(fs::metadata(root.join("node/samples.bin")).unwrap().len() > 30);
+    assert_eq!(values(&storage, &path).len(), 5);
+
+    accept_value(&storage, &path, -1, 1_764_240_000.000_05).unwrap();
+    assert_eq!(file_names(&root.join("node")), vec!["samples.bin"]);
+    assert_eq!(
+        values(&storage, &path),
+        vec![
+            Value::Integer(0),
+            Value::Integer(-1),
+            Value::Integer(1),
+            Value::Integer(2),
+            Value::Integer(3),
+            Value::Integer(4),
+        ]
+    );
+}
+
+#[test]
+fn append_uses_the_actual_newest_segment_after_reopen() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let unlimited = FileStorage::new(&root);
+    for index in 0..2 {
+        accept_value(&unlimited, &path, index, index as f64).unwrap();
+    }
+    assert_eq!(file_names(&root.join("node")), vec!["samples.bin"]);
+
+    let limited = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 2..4 {
+        accept_value(&limited, &path, index, index as f64).unwrap();
+    }
+    assert_eq!(
+        file_names(&root.join("node")),
+        vec!["samples-2.000.bin", "samples.bin"]
+    );
+
+    let unlimited = FileStorage::new(&root);
+    accept_value(&unlimited, &path, 4, 4.0).unwrap();
+    assert_eq!(
+        file_names(&root.join("node")),
+        vec!["samples-2.000.bin", "samples.bin"]
+    );
+    assert_eq!(values(&unlimited, &path).len(), 5);
+}
+
+#[test]
+fn append_supports_negative_segment_names() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 1).unwrap();
+    for (index, seconds) in [-2.5, -1.0005, 0.0].into_iter().enumerate() {
+        accept_value(&storage, &path, index as i64, seconds).unwrap();
+    }
+
+    assert_eq!(
+        file_names(&root.join("node")),
+        vec!["samples--1.001.bin", "samples-0.000.bin", "samples.bin"]
+    );
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(0), Value::Integer(1), Value::Integer(2)]
+    );
+}
+
+#[test]
+fn inserting_older_samples_splits_segments() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let directory = root.join("node");
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 100).unwrap();
+    for index in (0..50).rev() {
+        accept_value(&storage, &path, index, index as f64).unwrap();
+    }
+
+    let names = file_names(&directory);
+    assert!(names.len() > 7, "{names:?}");
+    for name in &names {
+        assert!(fs::metadata(directory.join(name)).unwrap().len() <= 114);
+    }
+    let expected = (0..50).map(Value::Integer).collect::<Vec<_>>();
+    assert_eq!(values(&storage, &path), expected);
+    let reopened = FileStorage::with_maximum_file_size(&root, 100).unwrap();
+    assert_eq!(values(&reopened, &path), expected);
+}
+
+#[test]
+fn maximum_file_size_can_be_changed_across_reopen() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let directory = root.join("node");
+    let path = Path::from(["node"]);
+    let unlimited = FileStorage::new(&root);
+    for index in 0..50 {
+        accept_value(&unlimited, &path, index, index as f64).unwrap();
+    }
+    assert_eq!(file_names(&directory), vec!["samples.bin"]);
+
+    let limited = FileStorage::with_maximum_file_size(&root, 100).unwrap();
+    accept_value(&limited, &path, -1, -1.0).unwrap();
+    assert!(file_names(&directory).len() > 7);
+    let expected = std::iter::once(Value::Integer(-1))
+        .chain((0..50).map(Value::Integer))
+        .collect::<Vec<_>>();
+    assert_eq!(values(&limited, &path), expected);
+    let unlimited = FileStorage::new(&root);
+    assert_eq!(values(&unlimited, &path), expected);
+}
+
+#[test]
+fn maximum_file_size_must_be_positive() {
+    let temporary = TestDirectory::new();
+    assert!(matches!(
+        FileStorage::with_maximum_file_size(temporary.storage_directory(), 0),
+        Err(StorageError::InvalidData(_))
+    ));
 }
 
 #[test]
@@ -304,6 +685,8 @@ fn foreign_files_are_ignored_and_preserved() {
         .unwrap();
     let node = directory.join("a");
     fs::write(node.join(".DS_Store"), b"foreign").unwrap();
+    fs::write(node.join("samples-01.000.bin"), b"foreign").unwrap();
+    fs::write(node.join("samples--0.000.bin"), b"foreign").unwrap();
     fs::create_dir(node.join("Invalid")).unwrap();
     fs::create_dir(node.join("%61")).unwrap();
     let tree = storage
@@ -312,6 +695,8 @@ fn foreign_files_are_ignored_and_preserved() {
     assert!(tree.children.is_empty());
     storage.delete(&Query::new(path)).unwrap();
     assert!(node.join(".DS_Store").exists());
+    assert!(node.join("samples-01.000.bin").exists());
+    assert!(node.join("samples--0.000.bin").exists());
     assert!(node.join("Invalid").exists());
     assert!(node.join("%61").exists());
     assert!(!node.join("samples.bin").exists());
@@ -364,4 +749,53 @@ fn sample_tree_children_are_written_recursively() {
     assert_eq!(tree.children["a"].children["b"].samples.len(), 1);
     assert_eq!(tree.children["a"].samples.len(), 2);
     assert_eq!(tree.samples.len(), 5);
+}
+
+fn accept_value(
+    storage: &FileStorage,
+    path: &Path,
+    value: i64,
+    seconds: f64,
+) -> Result<(), StorageError> {
+    storage.accept_at(
+        &SampleTree::of_value(Value::Integer(value), Some(time(seconds))),
+        path,
+        time(seconds),
+    )
+}
+
+fn file_names(directory: &std::path::Path) -> Vec<String> {
+    let mut names = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .into_string()
+                .expect("UTF-8 file name")
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+fn write_test_segment(directory: &std::path::Path, name: &str, samples: &[(f64, i64)]) {
+    fs::create_dir_all(directory).unwrap();
+    let format = BinarySampleFileFormat::new();
+    let mut data = BytesMut::new();
+    for (timestamp, value) in samples {
+        let sample = Sample::new(Value::Integer(*value), Some(time(*timestamp)));
+        data.extend_from_slice(&format.encode_sample(&sample).unwrap());
+    }
+    fs::write(directory.join(name), data).unwrap();
+}
+
+fn test_values(tree: &SampleTree) -> Vec<i64> {
+    tree.samples
+        .iter()
+        .map(|sample| match sample.value {
+            Value::Integer(value) => value,
+            ref value => panic!("unexpected value: {value:?}"),
+        })
+        .collect()
 }
