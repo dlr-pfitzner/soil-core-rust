@@ -65,18 +65,22 @@ The first vertical slice contains:
 - Generic and typed receiver, provider and storage nodes with relative path views; typed variants cover Int, Double, String, Data and Path
 - Nodes and composition with validated mounts, tree splitting and read merging, delete routing, filtered/unfiltered distribution, requester/subscriber prefixing, rule history, `resubscribe` and duplicate-delivery suppression
 - Python-reference composition and TM/TC scenarios ported to Rust, plus loopback verification of all composition roles through `RemoteObservableStorage`
+- Trait-based `StoragePeer` for full-duplex hosted and remote roles on one connection, with ordered commands and response bypass for nested requests
+- Live Python composition interoperability in both directions, covering mounts, storage routing, distributor/requester/subscriber prefixes, subscriptions, responses and deletion
 - 18 binary vectors checked in both directions with Python and through Java/Rust decode/re-encode, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, memory/file storage operations, segmented selective reads and end-to-end network workloads
 - A matched Python/Java/Swift/Rust benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
 - Ruff linting for the Python conformance tools
 
-This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, live cross-language composition suites, additional transports, and custom persistent storage formats are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, live Java/Swift composition suites, additional transports, and custom persistent storage formats are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
 Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStorage` for subscriptions. Each hosted connection gets its own rules and bounded update queue; a queue overflow closes that client rather than delaying or silently dropping updates for other clients. Subscription updates contain only new matching data, not an initial snapshot, and deletions are not published, matching the current SOIL specification. The remote observable adapter requires a `SplittableMessageConnection`; its default mode allows one in-flight read and its `pipelined` mode allows up to 64. `ObservableStorage` also has one optional role receiver alongside its independent subscriber queues; leaving it unset preserves the existing behavior. See [the compatibility profile](docs/compatibility.md) for the remaining limits.
 
 `TypedReceiverNode<T>`, `TypedProviderNode<T>` and `TypedStorageNode<T>` provide typed `set`/`get` convenience methods over the generic nodes. Aliases such as `IntStorageNode` and `StringProviderNode` cover Int, Double, String, Data and Path. A typed `get` inspects only the newest sample and returns `None` when no value exists or its type differs, even if an older sample matches. Custom `NodeValue` markers can add other conversions.
 
-`CompositeComponent` takes explicit `ComponentRoles` because Rust has no runtime role inspection. Its `set_observable` only forwards subscription rules; when the peer is a `RemoteObservableStorage`, also set that remote's receiver to the composite so updates arrive. Mount components before the peer subscribes and call `resubscribe` after replacing the peer connection. Applications must prevent echo loops. Composite fan-out currently awaits affected mounts sequentially.
+`CompositeComponent` takes explicit `ComponentRoles` because Rust has no runtime role inspection. Its `set_observable` only forwards subscription rules; when the peer is a standalone `RemoteObservableStorage`, also set that remote's receiver to the composite so updates arrive. A `StoragePeer` instead hosts the local roles and passes incoming data to the composite automatically. Mount components before the peer subscribes and call `resubscribe` after replacing the peer connection. Applications must prevent echo loops. Composite fan-out currently awaits affected mounts sequentially.
+
+`StoragePeer` exposes a local component with receiver, provider, storage and observable roles while providing a `RemoteObservableStorage` for the other direction on the same connection. Data without a request ID is delivered to both hosted and remote receivers, as in Python. Non-response messages retain wire order; response Data bypasses pending hosted work so a component can perform a nested remote read without deadlocking the router. The local observable has one receiver per peer, and router state is not preserved across reconnects.
 
 `ReconnectingConnection` adds opt-in retry/backoff, bounded queues and generation-safe pending requests for serialized and pipelined adapters. Server-side subscriptions must be recreated with `on_open`; retries are at least once and can duplicate a message whose old transmission succeeded before a drop. See [the reconnecting guide](docs/reconnecting.md) for setup and lifecycle semantics.
 
@@ -100,10 +104,14 @@ python3 conformance/python_reference.py \
   --python-core /path/to/soil-core-python \
   --vectors conformance/vectors/binary.json \
   --rust-cli target/debug/soil-codec
-cargo build --bin soil-subscription-node
+cargo build --bin soil-subscription-node --bin soil-composition-node
 python3 conformance/subscriptions_live_python.py \
   --python-core /path/to/soil-core-python \
   --rust-binary target/debug/soil-subscription-node \
+  --mode all
+python3 conformance/composition_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-composition-node \
   --mode all
 cargo build --bin soil-file-storage --bin soil-storage-node
 python3 conformance/file_storage_python.py \
