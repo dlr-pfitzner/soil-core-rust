@@ -13,6 +13,8 @@ pub enum ComponentError {
     Closed,
     #[error("remote storage connection failed: {0}")]
     Remote(String),
+    #[error("component composition failed: {0}")]
+    Composition(String),
     #[error("no request ID is available")]
     RequestIdExhausted,
 }

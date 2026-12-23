@@ -4,7 +4,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::adapters::RemoteStorage;
-use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
+use crate::components::roles::distribute_filtered;
+use crate::components::{
+    AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError,
+};
 use crate::messaging::SplittableMessageConnection;
 use crate::storage::Query;
 use crate::subscriptions::{SubscriptionTree, contained_tree};
@@ -189,5 +192,47 @@ impl AsyncProvider for RemoteObservableStorage {
 impl AsyncStorage for RemoteObservableStorage {
     async fn delete(&self, query: Query) -> Result<(), ComponentError> {
         RemoteObservableStorage::delete(self, query).await
+    }
+}
+
+#[async_trait]
+impl AsyncDistributor for RemoteObservableStorage {
+    fn set_receiver(&self, receiver: Option<Arc<dyn AsyncReceiver>>) -> Result<(), ComponentError> {
+        RemoteObservableStorage::set_receiver(self, receiver);
+        Ok(())
+    }
+
+    fn receiver(&self) -> Option<Arc<dyn AsyncReceiver>> {
+        self.receiver
+            .lock()
+            .expect("receiver lock poisoned")
+            .clone()
+    }
+
+    async fn distribute(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
+        distribute_filtered(self, tree, path).await
+    }
+}
+
+#[async_trait]
+impl AsyncObservable for RemoteObservableStorage {
+    async fn include(&self, path: Path, depth: Option<u64>) -> Result<(), ComponentError> {
+        RemoteObservableStorage::include(self, path, depth).await
+    }
+
+    async fn exclude(&self, path: Path, depth: Option<u64>) -> Result<(), ComponentError> {
+        RemoteObservableStorage::exclude(self, path, depth).await
+    }
+
+    async fn delete_rules(&self, path: Path, depth: Option<u64>) -> Result<(), ComponentError> {
+        RemoteObservableStorage::delete_rules(self, path, depth).await
+    }
+
+    fn is_subscribed(&self, path: &Path) -> bool {
+        RemoteObservableStorage::is_subscribed(self, path)
+    }
+
+    fn reduce(&self, tree: &SampleTree, path: &Path) -> Option<SampleTree> {
+        RemoteObservableStorage::reduce(self, tree, path)
     }
 }
