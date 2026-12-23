@@ -130,6 +130,12 @@ cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=409
 cargo bench --bench file_storage
 ```
 
+`crates/soil-core/benches/file_storage_baseline.rs` adds the realistic baseline with unlimited, 4 KiB, 64 KiB and 1 MiB limits, 10,000-sample histories and 100 devices with 300 samples each. It reports actual segment-file counts and measures batch/single appends, full and selective reads, backfill and 100-device appends with 30 samples per case. The recorded matrix and its limitations are in `docs/benchmarks.md`:
+
+```bash
+cargo bench -p soil-core --bench file_storage_baseline
+```
+
 `benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core. Both sides use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. The Python host uses 5,957 samples per response message, calculated from the binary wire size and newest-first query order at the default workload. At 6,000 samples both implementations therefore split the response into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test keeps this boundary synchronized with the runner. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
 
 ```bash
