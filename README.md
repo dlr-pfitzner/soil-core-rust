@@ -46,13 +46,14 @@ The first vertical slice contains:
 - Linear batch merges and direct deletion without cloning subtrees
 - A binary TCP connection codec tested over loopback
 - Async component traits with hosted and remote storage, request IDs, timeouts and split-response collection
+- Opt-in request pipelining with bounded in-flight requests, out-of-order response routing and independent timeouts
 - Size-aware response splitting with standard Data messages and per-chunk TCP backpressure
 - `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
-- Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses
+- Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
 - 18 binary vectors checked in both directions and six storage operation sequences cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, storage operations and end-to-end network workloads
 
-This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, nodes, composition, reconnecting, additional transports and persistent storage are still planned. Remote operations are currently serialized per client for correctness; concurrent request pipelining is a later optimization. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, nodes, composition, reconnecting, additional transports and persistent storage are still planned. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
 ## Build and test
 

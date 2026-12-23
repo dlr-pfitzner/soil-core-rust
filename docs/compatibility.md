@@ -33,7 +33,8 @@ The normative references are the SOIL documentation files for the data model, co
 - JSON, Compact JSON and Protobuf are not implemented yet.
 - Hosted and remote storage support write, read and delete over binary TCP, including best-effort timeouts and split-response collection. Responses that exceed the configured frame payload limit are split into standard Data messages using their actual encoded size; every chunk carries the same request ID and the final total count. Sending awaits each chunk, so no unbounded outgoing queue is used.
 - Independent Data messages are not split automatically. Applications must chunk them to the transport limit. A response whose path or single sample cannot fit even alone is rejected instead of introducing a proprietary fragmentation format.
-- Remote operations are serialized per client; concurrent request pipelining, subscriptions, reconnecting and capability limits are not complete yet.
+- `RemoteStorage::new` retains serialized request handling. `RemoteStorage::pipelined` and `pipelined_with_limits` opt into direct sends with a dedicated receiver, out-of-order response demultiplexing and a bounded number of in-flight requests (64 by default). Pending requests own their permits until completion, failure or timeout, including when callers are cancelled. Pipelined mode requires `SplittableMessageConnection`; existing serialized connections do not.
+- Hosted storage still processes incoming messages sequentially. Subscriptions, reconnecting and further capability limits are not complete yet.
 - Java and Swift interoperability runners are planned. The current executable cross-language check uses the pinned Python reference.
 - Criterion currently provides the Rust baseline. A shared cross-language benchmark runner is still planned.
 

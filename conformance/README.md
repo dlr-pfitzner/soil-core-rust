@@ -48,7 +48,7 @@ Use `--generate` instead of `--check` only for a deliberate vector update. Curre
 
 ## Live storage interoperability
 
-`storage_live_python.py` runs write/read/delete scenarios over real loopback TCP connections in both directions. It compares returned samples while allowing implementation-specific empty-node preservation. The large scenario transfers 6,000 samples, chunks independent writes to 128 samples and verifies split responses in both directions. The Python host uses `samplesPerMessage=64` to exercise collection of many response chunks.
+`storage_live_python.py` runs write/read/delete scenarios over real loopback TCP connections in both directions. It compares returned samples while allowing implementation-specific empty-node preservation. The large scenario transfers 6,000 samples, chunks independent writes to 128 samples and verifies split responses in both directions. The pipeline scenario issues one 6,000-sample read and 32 small reads concurrently in both directions. The Python host uses `samplesPerMessage=64` to exercise collection of many response chunks.
 
 ```bash
 cargo build --bin soil-storage-node
