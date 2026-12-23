@@ -67,6 +67,22 @@ python3 conformance/storage_live_python.py \
   --mode reconnect
 ```
 
+## Java interoperability
+
+`java_interop.py` builds the pinned Java reference with Maven and compiles the small runner in `conformance/java/`. Java 21 or newer and Maven are required; the script rejects a Java checkout whose commit differs from the pinned baseline. It checks all 18 binary vectors through Java and Rust decode/re-encode and runs write/read/delete scenarios over real loopback TCP in both directions. The large scenario transfers 6,000 samples and verifies split-response collection in both directions. The Java host uses its `DataMessageSplitter`, and its test server binds explicitly to the loopback address.
+
+```bash
+cargo build --bin soil-codec --bin soil-storage-node
+python3 conformance/java_interop.py \
+  --java-core /path/to/soil-core-java \
+  --vectors conformance/vectors/binary.json \
+  --rust-cli target/debug/soil-codec \
+  --rust-binary target/debug/soil-storage-node \
+  --mode all
+```
+
+The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Java subscriptions, reconnects and benchmarks are not covered yet.
+
 ## Persistent file storage interoperability
 
 `file_storage_python.py` executes the same all-value-type scenario in both directions: Python `FileStorage` writes and Rust verifies, then Rust writes and Python verifies. Both sides apply identical appends, backfills, duplicate timestamps and deletions, reopen the directory and compare four queries against their independent `InMemoryStorage` reference. Special path components and the exact Python/Swift binary layout are included. The script retains the original `maximumFileSize=None` exchange and adds a 60-byte segmented exchange in both directions. For the pinned scenario it also compares every relative file path between the Python and Rust directories; the current scenario produces nine identical files, including canonical segments. Comparison prunes implementation-specific empty nodes.
@@ -174,4 +190,5 @@ uv tool run ruff check conformance
 
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Java and Swift runners
+- Java subscription, reconnect and benchmark runners
+- Swift runners

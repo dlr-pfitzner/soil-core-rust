@@ -1,0 +1,225 @@
+package de.dlr.soil.interfaces.tcp;
+
+import de.dlr.soil.connection.DataMessageSplitter;
+import de.dlr.soil.connection.HostedStorage;
+import de.dlr.soil.connection.RemoteStorage;
+import de.dlr.soil.data.Path;
+import de.dlr.soil.data.Sample;
+import de.dlr.soil.data.SampleTree;
+import de.dlr.soil.data.Value;
+import de.dlr.soil.encoding.binary.BinaryEncoding;
+import de.dlr.soil.framing.SyncByteLengthFraming;
+import de.dlr.soil.messaging.MessageConnection;
+import de.dlr.soil.storage.InMemoryStorage;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+
+public final class SoilJavaInterop {
+    private static final int LARGE_SAMPLES = 6000;
+    private static final int LARGE_CHUNK = 128;
+
+    private SoilJavaInterop() {
+    }
+
+    public static void main(String[] args) throws Exception {
+        if (args.length == 0) {
+            throw new IllegalArgumentException("missing command");
+        }
+        switch (args[0]) {
+            case "codec" -> codec();
+            case "client" -> client(Integer.parseInt(args[1]), false);
+            case "large-client" -> client(Integer.parseInt(args[1]), true);
+            case "serve" -> serve(Integer.parseInt(args[1]));
+            default -> throw new IllegalArgumentException("unknown command: " + args[0]);
+        }
+    }
+
+    private static void codec() throws Exception {
+        BinaryEncoding encoding = new BinaryEncoding();
+        HexFormat hex = HexFormat.of();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String[] parts = line.split("\\t", -1);
+            if (parts.length != 2) {
+                throw new IllegalArgumentException("expected name and hexadecimal input");
+            }
+            byte[] decoded = encoding.encode(encoding.decode(hex.parseHex(parts[1])));
+            System.out.println(parts[0] + "\t" + hex.formatHex(decoded));
+        }
+    }
+
+    private static MessageConnection connect(TcpSocketConnection socket) {
+        return socket.apply(new SyncByteLengthFraming()).apply(new BinaryEncoding());
+    }
+
+    private static void client(int port, boolean large) throws Exception {
+        TcpSocketConnection socket = new TcpSocketClient("127.0.0.1", port).connect();
+        MessageConnection connection = connect(socket);
+        RemoteStorage remote = new RemoteStorage(connection, Duration.ofSeconds(15));
+        try {
+            if (large) {
+                runLargeClient(remote);
+            } else {
+                runClient(remote);
+            }
+        } finally {
+            remote.shutdown();
+            connection.close();
+            socket.close();
+        }
+    }
+
+    private static void runClient(RemoteStorage remote) {
+        Path path = Path.of("interop");
+        remote.accept(scenarioTree(), path).join();
+        SampleTree first = canonical(remote.tree(path, null, null, null, null).join());
+        remote.delete(path, null, null, null, null).join();
+        SampleTree second = remote.tree(path, null, null, null, null).join();
+        System.out.println(treeJson(first));
+        System.out.println(count(second));
+    }
+
+    private static void runLargeClient(RemoteStorage remote) {
+        Path path = Path.of("interop-large");
+        for (int start = 0; start < LARGE_SAMPLES; start += LARGE_CHUNK) {
+            int end = Math.min(start + LARGE_CHUNK, LARGE_SAMPLES);
+            remote.accept(new SampleTree(largeSamples(start, end)), path).join();
+        }
+        SampleTree first = canonical(remote.tree(path, null, null, null, null).join());
+        remote.delete(path, null, null, null, null).join();
+        SampleTree second = remote.tree(path, null, null, null, null).join();
+        System.out.println(largeSummary(first));
+        System.out.println(count(second));
+    }
+
+    private static void serve(int port) throws Exception {
+        try (ServerSocket server = new ServerSocket()) {
+            server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+            System.out.println(server.getLocalPort());
+            try (Socket socket = server.accept()) {
+                TcpSocketConnection stream = new TcpSocketConnection(socket);
+                MessageConnection decoded = connect(stream);
+                DataMessageSplitter splitter = new DataMessageSplitter(decoded);
+                InMemoryStorage storage = new InMemoryStorage();
+                new HostedStorage(storage, splitter);
+                CountDownLatch closed = new CountDownLatch(1);
+                stream.onClose(closed::countDown);
+                closed.await();
+                splitter.shutdown();
+                decoded.close();
+                stream.close();
+                storage.shutdown();
+            }
+        }
+    }
+
+    private static SampleTree scenarioTree() {
+        SampleTree tree = new SampleTree(List.of(
+                new Sample(Value.of(10), Instant.ofEpochSecond(1)),
+                new Sample(Value.of(20), Instant.ofEpochSecond(2))
+        ));
+        tree.children.put("child", new SampleTree(Value.of(30), Instant.ofEpochSecond(3)));
+        return tree;
+    }
+
+    private static List<Sample> largeSamples(int start, int end) {
+        List<Sample> samples = new ArrayList<>(end - start);
+        for (int index = start; index < end; index++) {
+            samples.add(new Sample(
+                    Value.of(index),
+                    Instant.ofEpochSecond(1_700_000_000L + index)
+            ));
+        }
+        return samples;
+    }
+
+    private static SampleTree canonical(SampleTree tree) {
+        return ascending(tree).tree(null, null, null, null);
+    }
+
+    private static SampleTree ascending(SampleTree tree) {
+        SampleTree sorted = new SampleTree(new ArrayList<>(tree.samples()));
+        sorted.samples().sort(null);
+        for (Map.Entry<String, SampleTree> entry : tree.children.entrySet()) {
+            sorted.children.put(entry.getKey(), ascending(entry.getValue()));
+        }
+        return sorted;
+    }
+
+    private static int count(SampleTree tree) {
+        int result = tree.samples().size();
+        for (SampleTree child : tree.children.values()) {
+            result += count(child);
+        }
+        return result;
+    }
+
+    private static String integerValue(Value value) {
+        Long integer = value.integerValue();
+        if (integer == null) {
+            throw new IllegalArgumentException("expected an integer value");
+        }
+        return integer.toString();
+    }
+
+    private static String timestamp(Sample sample) {
+        Instant time = sample.timestamp();
+        if (time == null) {
+            return "null";
+        }
+        return Double.toString(time.getEpochSecond() + time.getNano() / 1_000_000_000.0);
+    }
+
+    private static String treeJson(SampleTree tree) {
+        StringBuilder result = new StringBuilder("{\"samples\":[");
+        for (int index = 0; index < tree.samples().size(); index++) {
+            if (index > 0) {
+                result.append(',');
+            }
+            Sample sample = tree.samples().get(index);
+            result.append("{\"value\":")
+                    .append(integerValue(sample.value()))
+                    .append(",\"time\":")
+                    .append(timestamp(sample))
+                    .append('}');
+        }
+        result.append("],\"children\":{");
+        int index = 0;
+        for (Map.Entry<String, SampleTree> entry : new TreeMap<>(tree.children).entrySet()) {
+            if (index > 0) {
+                result.append(',');
+            }
+            result.append('"').append(entry.getKey()).append("\":").append(treeJson(entry.getValue()));
+            index++;
+        }
+        return result.append("}}").toString();
+    }
+
+    private static String largeSummary(SampleTree tree) {
+        StringBuilder result = new StringBuilder("{\"count\":")
+                .append(count(tree))
+                .append(",\"values\":[");
+        for (int index = 0; index < tree.samples().size(); index++) {
+            if (index > 0) {
+                result.append(',');
+            }
+            result.append(integerValue(tree.samples().get(index).value()));
+        }
+        return result.append("]}").toString();
+    }
+}
