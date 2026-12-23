@@ -81,3 +81,18 @@ python3 conformance/subscriptions_live_python.py \
 ```
 
 The storage run covers serialized and pipelined clients and verifies persisted plus newly written samples after reconnect. The subscription run uses fresh server-side rules after restart and verifies that `on_open` restores the inclusion before a second update arrives.
+
+## Java interoperability verification
+
+`java_reconnect.py` applies the same scenarios to the pinned Java reference. The Java runner closes its listener and active connection, then binds the **same actual port** again while the Rust client process stays alive. Listener and per-connection state are recreated in the same JVM; the shared `InMemoryStorage` survives. This is a host-generation restart, not a full JVM process restart.
+
+```bash
+cargo build --bin soil-storage-node --bin soil-subscription-node
+python3 conformance/java_reconnect.py \
+  --java-core /path/to/soil-core-java \
+  --storage-binary target/debug/soil-storage-node \
+  --subscription-binary target/debug/soil-subscription-node \
+  --mode all
+```
+
+Storage covers serialized and pipelined Rust clients and verifies persisted plus newly written samples. The subscription host receives fresh `ObservingStorage` rules for the new connection while sharing the old storage, and the test verifies that `on_open` restores the inclusion before the second update. All listeners bind explicitly to loopback.

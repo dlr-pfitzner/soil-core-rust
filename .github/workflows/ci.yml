@@ -81,3 +81,4 @@ jobs:
       - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node
       - run: python3 conformance/java_interop.py --java-core java-core --vectors conformance/vectors/binary.json --rust-cli target/debug/soil-codec --rust-binary target/debug/soil-storage-node --mode all
       - run: python3 conformance/java_subscriptions.py --java-core java-core --rust-binary target/debug/soil-subscription-node --mode all
+      - run: python3 conformance/java_reconnect.py --java-core java-core --storage-binary target/debug/soil-storage-node --subscription-binary target/debug/soil-subscription-node --mode all
