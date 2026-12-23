@@ -18,6 +18,25 @@ jobs:
       - run: cargo test --workspace
       - run: cargo bench --workspace --no-run
 
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Check fuzz targets
+        run: |
+          cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+      - name: Run binary decoder fuzz smoke
+        run: cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+      - name: Run framing fuzz smoke
+        run: cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+
   python-interop:
     runs-on: ubuntu-latest
     steps:

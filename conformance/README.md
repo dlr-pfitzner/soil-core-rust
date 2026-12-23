@@ -87,6 +87,22 @@ python3 conformance/subscriptions_live_python.py \
 
 The modes `rust-server` and `python-server` can be run independently. CI executes both directions with the pinned Python reference.
 
+## Response and parser hardening
+
+`crates/soil-core/src/adapters/remote_storage/response_tests.rs` runs response timeout, EOF, transport-error, count, late-chunk and missing-count cases in both sequential and pipelined modes. Incomplete responses remain best-effort successes. A response without a count uses the configured idle timeout, so a later count can still be considered.
+
+`crates/soil-core/tests/parser_robustness.rs` covers arbitrary inputs without panics, strict message prefixes, overlong VarInt acceptance with canonical re-encoding, upper VarInt boundaries, impossible counts, excessive nesting, fragmentation, payload sync bytes, invalid lengths, incomplete frames and custom sync sequences. `data_message_splitter.rs` additionally checks sample-count/VarInt boundaries, variable-width values and empty trees.
+
+The separate `fuzz/` workspace contains `binary_decode` and `framing` targets. CI installs `cargo-fuzz` 0.13.2 and runs each target for 10,000 iterations with seed 1 and a 4,096-byte input limit. Stable Rust is used with `--sanitizer none`; these are bounded smoke checks, not an ASAN campaign or exhaustive proof.
+
+```bash
+cargo install cargo-fuzz --version 0.13.2 --locked
+cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
+cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+```
+
 ## Matched Rust/Python benchmarks
 
 `benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core. Both sides use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. The Python host uses 5,957 samples per response message, calculated from the binary wire size and newest-first query order at the default workload. At 6,000 samples both implementations therefore split the response into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test keeps this boundary synchronized with the runner. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
@@ -111,8 +127,7 @@ uv tool run ruff check conformance
 
 ## Planned extensions
 
-- Framing vectors with fragmentation and resynchronization
+- Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Invalid and non-canonical inputs with expected acceptance or rejection
 - Java and Swift runners
 - Reconnect lifecycle cases

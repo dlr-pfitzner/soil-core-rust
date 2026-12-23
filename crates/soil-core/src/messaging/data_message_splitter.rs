@@ -291,4 +291,68 @@ mod tests {
             ResponseSplitError::PayloadTooLarge { maximum: 1, .. }
         ));
     }
+
+    fn assert_valid_plan(message: &Message, maximum: usize) -> Vec<usize> {
+        let encoding = BinaryEncoding::default();
+        let plan = plan_response(message, &encoding, maximum).unwrap();
+        let mut total = 0;
+        for chunk in &plan.chunks {
+            let outgoing = plan.message(chunk);
+            assert!(encoding.encode(&outgoing).unwrap().len() <= maximum);
+            total += chunk.samples.len();
+        }
+        assert_eq!(total, message.data.total_samples());
+        plan.chunks
+            .iter()
+            .map(|chunk| chunk.samples.len())
+            .collect()
+    }
+
+    #[test]
+    fn sample_count_and_varint_boundaries_are_lossless() {
+        for count in [1, 14, 15, 16, 127, 128, 129, 1000] {
+            let samples = (0..count)
+                .map(|index| {
+                    if index % 2 == 0 {
+                        sample(index)
+                    } else {
+                        Sample::new(
+                            Value::String("x".repeat((index % 17 + 1) as usize)),
+                            sample(index).timestamp,
+                        )
+                    }
+                })
+                .collect();
+            let message = Message::data(
+                Path::from(["device"]),
+                SampleTree::new(samples, BTreeMap::new()),
+            );
+            let lengths = assert_valid_plan(&message, 256);
+            assert!(!lengths.is_empty(), "count {count}");
+            assert_eq!(lengths.iter().sum::<usize>(), count as usize);
+        }
+    }
+
+    #[test]
+    fn variable_width_values_and_empty_trees_are_lossless() {
+        let samples = [100, 200, 400]
+            .into_iter()
+            .enumerate()
+            .map(|(index, length)| {
+                Sample::new(
+                    Value::String("x".repeat(length)),
+                    Some(Timestamp::from_unix_micros(index as i64)),
+                )
+            })
+            .collect();
+        let message = Message::data(
+            Path::from(["device"]),
+            SampleTree::new(samples, BTreeMap::new()),
+        );
+        let lengths = assert_valid_plan(&message, 512);
+        assert!(lengths.len() > 1);
+
+        let empty = Message::data(Path::from(["empty"]), SampleTree::empty());
+        assert_eq!(assert_valid_plan(&empty, 64), vec![0]);
+    }
 }

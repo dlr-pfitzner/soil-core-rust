@@ -42,6 +42,8 @@ The first vertical slice contains:
 - Unicode NFC handling for path components, child names and map keys
 - Binary message and value encodings with deterministic output
 - Validation for truncation, trailing data, counts, unknown types, timestamps and nesting
+- Deterministic response-state, parser/framing and response-splitting boundary tests
+- Bounded `cargo-fuzz` smoke targets for binary decoding and framing in a separate fuzz workspace
 - Sync-byte framing with fragmentation and resynchronization
 - Synchronous history and current-state memory storage with range, depth and count queries
 - Linear batch merges and direct deletion without cloning subtrees
@@ -70,6 +72,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo bench --workspace --no-run
+cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
 
 Run the Python interoperability check with a local Python core checkout:
