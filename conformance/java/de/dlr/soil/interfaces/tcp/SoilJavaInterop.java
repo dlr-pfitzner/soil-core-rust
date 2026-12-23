@@ -429,11 +429,11 @@ public final class SoilJavaInterop {
         }
     }
 
-    private static final class SerialReceiver implements MessageReceiver {
+    static final class SerialReceiver implements MessageReceiver {
         private final MessageReceiver receiver;
         private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
 
-        private SerialReceiver(MessageReceiver receiver) {
+        SerialReceiver(MessageReceiver receiver) {
             this.receiver = receiver;
         }
 
@@ -444,7 +444,7 @@ public final class SoilJavaInterop {
         }
     }
 
-    private static final class SynchronousStorage extends InMemoryStorage {
+    static final class SynchronousStorage extends InMemoryStorage {
         @Override
         public CompletableFuture<Void> accept(SampleTree tree, Path path) {
             super.accept(tree, path).join();

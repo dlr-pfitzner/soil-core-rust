@@ -11,7 +11,8 @@ from storage_live_python import check_large_result, check_result
 
 JAVA_COMMIT = "6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9"
 JAVA_MAIN = "de.dlr.soil.interfaces.tcp.SoilJavaInterop"
-JAVA_SOURCE = Path(__file__).parent / "java/de/dlr/soil/interfaces/tcp/SoilJavaInterop.java"
+JAVA_BENCHMARK_MAIN = "de.dlr.soil.interfaces.tcp.SoilJavaBenchmark"
+JAVA_SOURCES = sorted((Path(__file__).parent / "java").rglob("*.java"))
 
 
 def run_command(command, **kwargs):
@@ -113,21 +114,27 @@ class JavaRunner:
                 reference_classpath,
                 "-d",
                 classes,
-                JAVA_SOURCE,
+                *JAVA_SOURCES,
             ],
             timeout=60,
         )
         self.classpath = os.pathsep.join([str(classes), reference_classpath])
 
-    def command(self, *args):
+    def command_as(self, main, *args):
         if self.classpath is None:
             raise AssertionError("Java runner is not built")
-        return ["java", "-cp", self.classpath, JAVA_MAIN, *args]
+        return ["java", "-cp", self.classpath, main, *args]
+
+    def command(self, *args):
+        return self.command_as(JAVA_MAIN, *args)
+
+    def run_as(self, main, *args, input_text=None, timeout=120):
+        return run_command(
+            self.command_as(main, *args), input=input_text, timeout=timeout
+        )
 
     def run(self, *args, input_text=None, timeout=120):
-        return run_command(
-            self.command(*args), input=input_text, timeout=timeout
-        )
+        return self.run_as(JAVA_MAIN, *args, input_text=input_text, timeout=timeout)
 
     def start_server(self):
         if self.classpath is None:
