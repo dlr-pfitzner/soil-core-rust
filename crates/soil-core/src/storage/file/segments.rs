@@ -108,13 +108,15 @@ pub(crate) fn segment_file_key(name: &str) -> Option<i128> {
     (segment_file_name(Some(key)) == name).then_some(key)
 }
 
-pub(crate) fn segments(directory: &FilePath) -> Result<Vec<Segment>, StorageError> {
+fn visit_segments(
+    directory: &FilePath,
+    mut visitor: impl FnMut(Option<i128>),
+) -> Result<(), StorageError> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    let mut segments = Vec::new();
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -127,16 +129,38 @@ pub(crate) fn segments(directory: &FilePath) -> Result<Vec<Segment>, StorageErro
             segment_file_key(name).map(Some)
         };
         if let Some(key) = key {
-            segments.push(Segment::new(directory, key));
+            visitor(key);
         }
     }
+    Ok(())
+}
+
+pub(crate) fn segments(directory: &FilePath) -> Result<Vec<Segment>, StorageError> {
+    let mut segments = Vec::new();
+    visit_segments(directory, |key| segments.push(Segment::new(directory, key)))?;
     segments.sort_by_key(|segment| segment.key);
     Ok(segments)
 }
 
+pub(crate) fn newest_segment(directory: &FilePath) -> Result<Option<Segment>, StorageError> {
+    let mut newest = None;
+    visit_segments(directory, |key| {
+        if newest.is_none_or(|current| key > current) {
+            newest = Some(key);
+        }
+    })?;
+    Ok(newest.map(|key| Segment::new(directory, key)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SampleRange, Segment, bounds, segment_file_key, segment_file_name, segment_key};
+    use std::fs;
+
+    use super::super::test_support::TestDirectory;
+    use super::{
+        SampleRange, Segment, bounds, newest_segment, segment_file_key, segment_file_name,
+        segment_key,
+    };
     use crate::Timestamp;
 
     fn time(seconds: f64) -> Timestamp {
@@ -189,6 +213,44 @@ mod tests {
         ] {
             assert_eq!(segment_file_key(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn newest_segment_uses_keys_not_directory_order() {
+        let temporary = TestDirectory::new();
+        let directory = temporary.storage_directory();
+        fs::create_dir_all(&directory).unwrap();
+        for name in [
+            "samples-2.000.bin",
+            "samples.bin",
+            "samples--1.001.bin",
+            "samples-01.000.bin",
+        ] {
+            fs::write(directory.join(name), b"").unwrap();
+        }
+
+        assert_eq!(
+            newest_segment(&directory)
+                .unwrap()
+                .map(|segment| segment.key),
+            Some(Some(2000))
+        );
+        fs::remove_file(directory.join("samples-2.000.bin")).unwrap();
+        assert_eq!(
+            newest_segment(&directory)
+                .unwrap()
+                .map(|segment| segment.key),
+            Some(Some(-1001))
+        );
+        fs::remove_file(directory.join("samples--1.001.bin")).unwrap();
+        assert_eq!(
+            newest_segment(&directory)
+                .unwrap()
+                .map(|segment| segment.key),
+            Some(None)
+        );
+        fs::remove_file(directory.join("samples.bin")).unwrap();
+        assert!(newest_segment(&directory).unwrap().is_none());
     }
 
     #[test]
