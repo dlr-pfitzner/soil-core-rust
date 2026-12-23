@@ -248,6 +248,36 @@ mod tests {
     }
 
     #[test]
+    fn benchmark_chunks_match_the_cross_language_runner() {
+        let encoding = BinaryEncoding::default();
+        let samples = (0..6000)
+            .rev()
+            .map(|index| {
+                Sample::new(
+                    Value::Integer(index),
+                    Some(Timestamp::from_unix_seconds(1_700_000_000.0 + index as f64).unwrap()),
+                )
+            })
+            .collect();
+        let mut message = Message::data(
+            Path::from(["large"]),
+            SampleTree {
+                samples,
+                children: BTreeMap::new(),
+            },
+        );
+        message.id = Some(1);
+        message.count = Some(1);
+        let plan = plan_response(&message, &encoding, 65_535).unwrap();
+        let lengths = plan
+            .chunks
+            .iter()
+            .map(|chunk| chunk.samples.len())
+            .collect::<Vec<_>>();
+        assert_eq!(lengths, vec![5957, 43]);
+    }
+
+    #[test]
     fn rejects_a_single_sample_that_cannot_fit() {
         let encoding = BinaryEncoding::default();
         let mut message = Message::data(

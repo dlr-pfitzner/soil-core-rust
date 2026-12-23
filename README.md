@@ -52,6 +52,8 @@ The first vertical slice contains:
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
 - 18 binary vectors checked in both directions and six storage operation sequences cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, storage operations and end-to-end network workloads
+- A matched Rust/Python benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
+- Ruff linting for the Python conformance tools
 
 This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, nodes, composition, reconnecting, additional transports and persistent storage are still planned. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
@@ -74,7 +76,7 @@ python3 conformance/python_reference.py \
   --rust-cli target/debug/soil-codec
 ```
 
-See [the compatibility profile](docs/compatibility.md), [the conformance suite](conformance/README.md) and [the benchmark plan](docs/benchmarks.md) for scope, reference commits and commands.
+See [the implementation status](docs/status.md), [the compatibility profile](docs/compatibility.md), [the conformance suite](conformance/README.md) and [the benchmark plan](docs/benchmarks.md) for scope, reference commits and commands.
 
 ## Performance goals
 
