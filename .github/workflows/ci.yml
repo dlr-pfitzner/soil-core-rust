@@ -36,6 +36,8 @@ jobs:
         run: cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
       - name: Run framing fuzz smoke
         run: cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+      - name: Run file storage fuzz smoke
+        run: cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 
   python-interop:
     runs-on: ubuntu-latest

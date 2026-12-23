@@ -16,7 +16,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Hosted and remote observable storage over TCP with response/update demultiplexing
 - Size-aware response splitting, collection and backpressure
 - Response state-machine, parser/framing and response-splitting boundary tests
-- Bounded `cargo-fuzz` smoke jobs for binary decoding and framing
+- Bounded `cargo-fuzz` smoke jobs for binary decoding, framing and persistent sample files
 - Serialized remote storage by default and opt-in bounded request pipelining
 - Python binary, storage, file-storage, subscription and live TCP interoperability
 - Rust Criterion benchmarks and a matched Rust/Python benchmark runner
@@ -26,7 +26,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 
 - **Replaceable layers:** the architecture supports them, but Binary/TCP is currently the only complete executable stack proof.
 - **Performance validation:** local Rust and matched Python results exist; broader workloads, hardware and Java/Swift comparisons are still missing.
-- **Fuzz validation:** fixed-seed smoke runs cover binary decoding and framing with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
+- **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and persistent sample files with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
 - **Interoperability:** Python is executable in CI, including bidirectional file-storage exchange and a hosted restart. Java and Swift runners are still open; the persistent binary layout has an exact Python/Swift vector but no executable Swift runner yet.
 - **Persistent storage:** `FileStorage` currently supports one unbounded `samples.bin` per node with the default escaped naming. Segmentation, text/custom formats, alternative naming, multi-process access and power-loss durability are not implemented. Canonical segment files are rejected explicitly rather than ignored.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots, deletion updates and reconnecting are not added automatically; the first two are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
