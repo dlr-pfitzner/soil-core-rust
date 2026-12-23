@@ -5,15 +5,19 @@ pub mod encoding;
 pub mod framing;
 pub mod messaging;
 pub mod storage;
+pub mod subscriptions;
 pub mod transport;
 
 pub use data::{Path, Sample, SampleTree, Timestamp, Value, ValueType};
 pub use messaging::{Message, MessageType};
 
 pub mod component {
-    pub use crate::adapters::{HostedStorage, RemoteStorage};
+    pub use crate::adapters::{
+        HostedObservableStorage, HostedStorage, RemoteObservableStorage, RemoteStorage,
+    };
     pub use crate::components::{
-        AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, Provider, Receiver, Storage,
+        AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, ObservableStorage, Provider,
+        Receiver, Storage, SubscriberHandle, SubscriptionUpdate,
     };
 }
 
