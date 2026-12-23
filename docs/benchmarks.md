@@ -24,6 +24,7 @@ Criterion output is written under `target/criterion` and is not committed.
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
 | `file_storage` | Single-file and 256-byte segmented batch/single append, full/selective queries and backfill with 1,000 samples | File encoding, segment overhead, selective I/O and rewrite costs |
 | `file_storage_baseline` | Unlimited, 4 KiB, 64 KiB and 1 MiB limits with 10,000-sample histories and 100 devices | Repeatable baseline for realistic segment sizes, selective I/O, write amplification and many-device appends |
+| `file_storage_scaling` | Cold and warm appends of one sample to 100, 1,000 and 10,000 devices | Device-count scaling, append-cache effects and global lookup bottlenecks |
 | `network` | 100 small devices, sequential vs. pipelined reads, one 6,000-sample device and mixed traffic | End-to-end TCP latency, request pipelining, response splitting and mixed-load progress |
 
 Run only the storage or network benchmarks:
@@ -31,8 +32,11 @@ Run only the storage or network benchmarks:
 ```bash
 cargo bench -p soil-core --bench storage -- --quick
 cargo bench -p soil-core --bench file_storage
+cargo bench -p soil-core --bench file_storage_scaling
 cargo bench -p soil-core --bench network
 ```
+
+The scaling target's 10,000-device cases intentionally take several minutes and create and remove 10,000 device directories per iteration. Run a single size while iterating, for example with the Criterion filter `1000_devices`.
 
 ## Local storage sanity check
 
@@ -171,6 +175,26 @@ Three baseline and five optimized runs used the same 30-sample settings, includi
 | 1 MiB, batch append of 10,000 | 3.4749–3.7658 ms | 2.4114–3.2255 ms |
 
 The ranges do not overlap. In the two alternating control pairs, central reductions were 33.1–39.3% unlimited, 3.3–6.1% at 4 KiB, 23.2–33.0% at 64 KiB and 14.6–27.6% at 1 MiB. Single-sample appends and 100-device totals remained inconsistent across configurations and controls, so no improvement is claimed for those workloads. These remain preliminary local measurements rather than cross-language results or a universal performance guarantee.
+
+### Many-device append scaling
+
+The `file_storage_scaling` target measures one append per device with unlimited file size. Cold cases start with empty storage; warm cases first write one sample per device and therefore start with an existing file and a populated append cache. Each case uses ten measured samples, one second of warmup and two seconds of measurement. Setup and temporary-directory cleanup are outside the timed routine, and `BatchSize::LargeInput` avoids retaining multiple large setups.
+
+```bash
+cargo bench -p soil-core --bench file_storage_scaling -- --warm-up-time 1 --measurement-time 2 --sample-size 10
+```
+
+Central Criterion estimates from the recorded run were:
+
+| Devices | Cold total | Cold per append | Warm total | Warm per append |
+| --- | ---: | ---: | ---: | ---: |
+| 100 | 62.684 ms | 626.84 µs | 43.771 ms | 437.71 µs |
+| 1,000 | 627.94 ms | 627.94 µs | 430.07 ms | 430.07 µs |
+| 10,000 | 6.2583 s | 625.83 µs | 4.3780 s | 437.80 µs |
+
+Per-append time remains nearly constant as device count grows: 625.83–627.94 µs cold and 430.07–437.80 µs warm. Total time therefore scales approximately linearly, with no visible superlinear cost from the global `BTreeMap` append cache. A warm cache lowers total time by about 30–32% in this layout, but the warm path still performs per-device directory and file operations.
+
+These measurements do not justify replacing the append-cache map with a `HashMap`; such a change would address only a small constant-cost candidate, not an observed scaling bottleneck. Per-device directory enumeration and file handling are the next candidates to measure. This is a preliminary single-environment result with ten samples per case, not a universal performance guarantee.
 
 ## Loopback network results
 
