@@ -28,7 +28,7 @@ impl ComponentRoles {
         Self::default()
     }
 
-    fn normalized(mut self) -> Self {
+    pub(crate) fn normalized(mut self) -> Self {
         if let Some(storage) = &self.storage {
             if self.receiver.is_none() {
                 self.receiver = Some(storage.clone());
