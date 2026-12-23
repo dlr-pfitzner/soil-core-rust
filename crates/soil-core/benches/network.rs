@@ -9,7 +9,7 @@ use soil_core::transport::BinaryTcpConnection;
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 const LARGE_SAMPLES: i64 = 6000;
 const WRITE_CHUNK: i64 = 128;
@@ -38,6 +38,26 @@ async fn connected_remote() -> (RemoteStorage, JoinHandle<()>) {
     });
     let stream = TcpStream::connect(address).await.unwrap();
     let remote = RemoteStorage::new(
+        Box::new(BinaryTcpConnection::new(stream)),
+        Duration::from_secs(5),
+        Duration::from_millis(20),
+    );
+    (remote, server)
+}
+
+async fn connected_pipelined_remote() -> (RemoteStorage, JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut hosted = HostedStorage::new(
+            Arc::new(MemoryStorage::new()),
+            Box::new(BinaryTcpConnection::new(stream)),
+        );
+        hosted.run().await.unwrap();
+    });
+    let stream = TcpStream::connect(address).await.unwrap();
+    let remote = RemoteStorage::pipelined(
         Box::new(BinaryTcpConnection::new(stream)),
         Duration::from_secs(5),
         Duration::from_millis(20),
@@ -81,28 +101,67 @@ async fn read_large(remote: &RemoteStorage, path: &Path) {
     black_box(result.total_samples());
 }
 
-async fn small_device(remote: &RemoteStorage, index: i64) {
+fn device_path(index: i64) -> Path {
     let mut path = Path::from(["devices"]);
     path.push(format!("device-{index}"));
+    path
+}
+
+async fn write_small_device(remote: &RemoteStorage, index: i64) {
     remote
         .accept(
             SampleTree::of_value(
                 Value::Integer(index),
                 Some(Timestamp::from_unix_micros(1_800_000_000_000_000 + index)),
             ),
-            path.clone(),
+            device_path(index),
         )
         .await
         .unwrap();
-    let result = remote.read(Query::new(path)).await.unwrap();
+}
+
+async fn read_small_device(remote: &RemoteStorage, index: i64) {
+    let result = remote.read(Query::new(device_path(index))).await.unwrap();
     assert_eq!(result.samples[0].value, Value::Integer(index));
     black_box(result.total_samples());
+}
+
+async fn small_device(remote: &RemoteStorage, index: i64) {
+    write_small_device(remote, index).await;
+    read_small_device(remote, index).await;
 }
 
 async fn many_small_devices() {
     let (remote, server) = connected_remote().await;
     for index in 0..100 {
         small_device(&remote, index).await;
+    }
+    finish(remote, server).await;
+}
+
+async fn sequential_reads_100_devices() {
+    let (remote, server) = connected_remote().await;
+    for index in 0..100 {
+        write_small_device(&remote, index).await;
+    }
+    for index in 0..100 {
+        read_small_device(&remote, index).await;
+    }
+    finish(remote, server).await;
+}
+
+async fn pipelined_reads_100_devices() {
+    let (remote, server) = connected_pipelined_remote().await;
+    for index in 0..100 {
+        write_small_device(&remote, index).await;
+    }
+    let mut tasks = JoinSet::new();
+    for index in 0..100 {
+        let remote = remote.clone();
+        tasks.spawn(async move { read_small_device(&remote, index).await });
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.unwrap();
     }
     finish(remote, server).await;
 }
@@ -141,6 +200,12 @@ fn benchmark(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("network");
     group.bench_function("many_small_100_devices", |bencher| {
         bencher.iter(|| runtime.block_on(many_small_devices()));
+    });
+    group.bench_function("sequential_reads_100_devices", |bencher| {
+        bencher.iter(|| runtime.block_on(sequential_reads_100_devices()));
+    });
+    group.bench_function("pipelined_reads_100_devices", |bencher| {
+        bencher.iter(|| runtime.block_on(pipelined_reads_100_devices()));
     });
     group.bench_function("one_large_6000_samples", |bencher| {
         bencher.iter(|| runtime.block_on(one_large_device()));

@@ -22,7 +22,7 @@ Criterion output is written under `target/criterion` and is not committed.
 | `binary` | 40 children with 25 nested samples each | Bulk encoding and decoding for one large device |
 | `framing` | 128 frames with 64, 1,024 or 65,535 bytes each | Small-frame overhead and large-buffer throughput |
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
-| `network` | 100 small devices, one 6,000-sample device and mixed traffic | End-to-end TCP latency, response splitting and mixed-load progress |
+| `network` | 100 small devices, sequential vs. pipelined reads, one 6,000-sample device and mixed traffic | End-to-end TCP latency, request pipelining, response splitting and mixed-load progress |
 
 Run only the storage or network benchmarks:
 
@@ -66,6 +66,20 @@ Environment: the same Rust 1.100.1, Linux x86_64, Intel Xeon Platinum 8581C and 
 | Mixed: 48 small devices and 6,000 large samples | 2.0989 s | 34.320 ms | 6.9566 ms |
 
 The first two columns are short quick runs and the final column uses 100 measured samples per workload, so the columns are not a controlled statistical comparison. The final large-result improvement comes from replacing quadratic sample-wise merges with the semantics-checked bulk merge. These are Rust loopback results, not cross-language performance claims.
+
+### PR D request pipelining
+
+A later full Criterion run used the same environment and 100 measured samples per workload:
+
+| Workload | Mode | Time |
+| --- | --- | ---: |
+| 100 small devices, one write and read each | Serialized default | 5.0632 ms |
+| 100 reads after identical writes | Serialized default | 4.8548 ms |
+| 100 reads after identical writes | Pipelined, limit 64 | 2.3678 ms |
+| One large device, 6,000 samples written and read | Serialized default | 3.7133 ms |
+| Mixed: 48 small devices and 6,000 large samples | Serialized default | 6.4998 ms |
+
+The matched pipelined read workload is approximately **2.05× faster** than the serialized default (about 51% lower elapsed time). `RemoteStorage::new` remains serialized, so existing users do not implicitly pay the pipelining coordination cost. These are single-environment Rust loopback results, not cross-language claims.
 
 ## Cross-language matrix
 

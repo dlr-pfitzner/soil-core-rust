@@ -9,4 +9,10 @@ pub enum ComponentError {
     Transport(#[from] TransportError),
     #[error(transparent)]
     Storage(#[from] StorageError),
+    #[error("remote storage connection is closed")]
+    Closed,
+    #[error("remote storage connection failed: {0}")]
+    Remote(String),
+    #[error("no request ID is available")]
+    RequestIdExhausted,
 }

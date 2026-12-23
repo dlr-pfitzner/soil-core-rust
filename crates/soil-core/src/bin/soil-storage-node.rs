@@ -8,6 +8,7 @@ use soil_core::storage::{MemoryStorage, Query};
 use soil_core::transport::BinaryTcpConnection;
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 
 const LARGE_SAMPLES: i64 = 6000;
 const LARGE_CHUNK: i64 = 128;
@@ -106,14 +107,10 @@ async fn client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn large_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let stream = TcpStream::connect(address).await?;
-    let remote = RemoteStorage::new(
-        Box::new(BinaryTcpConnection::new(stream)),
-        Duration::from_secs(5),
-        Duration::from_millis(50),
-    );
-    let path = Path::from(["interop-large"]);
+async fn write_large(
+    remote: &RemoteStorage,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
     for start in (0..LARGE_SAMPLES).step_by(LARGE_CHUNK as usize) {
         let end = (start + LARGE_CHUNK).min(LARGE_SAMPLES);
         let tree = SampleTree {
@@ -122,11 +119,78 @@ async fn large_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
         };
         remote.accept(tree, path.clone()).await?;
     }
+    Ok(())
+}
+
+async fn large_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let stream = TcpStream::connect(address).await?;
+    let remote = RemoteStorage::new(
+        Box::new(BinaryTcpConnection::new(stream)),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    let path = Path::from(["interop-large"]);
+    write_large(&remote, &path).await?;
     let result = remote.read(Query::new(path.clone())).await?;
     println!("{}", large_summary(&result));
     remote.delete(Query::new(path.clone())).await?;
     let result = remote.read(Query::new(path)).await?;
     println!("{}", result.total_samples());
+    Ok(())
+}
+
+async fn pipeline_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let stream = TcpStream::connect(address).await?;
+    let remote = RemoteStorage::pipelined(
+        Box::new(BinaryTcpConnection::new(stream)),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    let large_path = Path::from(["pipeline-large"]);
+    write_large(&remote, &large_path).await?;
+    let mut small_paths = Vec::new();
+    for index in 0..32 {
+        let path = Path::new([format!("pipeline-{index}")]);
+        remote
+            .accept(
+                SampleTree::of_value(
+                    Value::Integer(index),
+                    Some(time(1_800_000_000.0 + index as f64)),
+                ),
+                path.clone(),
+            )
+            .await?;
+        small_paths.push((index, path));
+    }
+
+    let large_remote = remote.clone();
+    let large_query = large_path.clone();
+    let large_task = tokio::spawn(async move { large_remote.read(Query::new(large_query)).await });
+    let mut small_tasks = JoinSet::new();
+    for (index, path) in small_paths {
+        let remote = remote.clone();
+        small_tasks.spawn(async move { (index, remote.read(Query::new(path)).await) });
+    }
+    let large = large_task.await??;
+    let mut small = Vec::new();
+    while let Some(result) = small_tasks.join_next().await {
+        let (index, tree) = result?;
+        let tree = tree?;
+        let value = match &tree.samples[0].value {
+            Value::Integer(value) => *value,
+            _ => return Err("unexpected small value".into()),
+        };
+        small.push((index, value));
+    }
+    small.sort_by_key(|(index, _)| *index);
+    let values = small
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>();
+    println!(
+        "{}",
+        json!({"large": large.total_samples(), "small": values})
+    );
     Ok(())
 }
 
@@ -139,6 +203,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "serve" => serve(&address).await,
         "client" => client(&address).await,
         "large-client" => large_client(&address).await,
-        _ => Err("usage: soil-storage-node serve|client|large-client <address>".into()),
+        "pipeline-client" => pipeline_client(&address).await,
+        _ => Err(
+            "usage: soil-storage-node serve|client|large-client|pipeline-client <address>".into(),
+        ),
     }
 }

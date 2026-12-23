@@ -2,17 +2,33 @@ use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::Message;
 use crate::encoding::{BinaryEncoding, MessageEncoding};
 use crate::framing::SyncByteLengthFraming;
-use crate::messaging::{MessageConnection, plan_response};
+use crate::messaging::{
+    MessageConnection, MessageReceiver, MessageSender, SplittableMessageConnection, plan_response,
+};
 use crate::transport::TransportError;
 
 pub struct BinaryTcpConnection {
     stream: TcpStream,
+    framing: SyncByteLengthFraming,
+    encoding: BinaryEncoding,
+    pending_frames: VecDeque<Bytes>,
+}
+
+struct BinaryTcpSender {
+    stream: OwnedWriteHalf,
+    framing: SyncByteLengthFraming,
+    encoding: BinaryEncoding,
+}
+
+struct BinaryTcpReceiver {
+    stream: OwnedReadHalf,
     framing: SyncByteLengthFraming,
     encoding: BinaryEncoding,
     pending_frames: VecDeque<Bytes>,
@@ -55,50 +71,21 @@ impl BinaryTcpConnection {
     }
 
     pub async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
-        let encoded = self.encoding.encode(message)?;
-        self.send_encoded(encoded).await
+        send_message(&mut self.stream, &self.framing, &self.encoding, message).await
     }
 
     pub async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
-        let maximum = self.framing.max_payload_length();
-        let encoded = self.encoding.encode(message)?;
-        if encoded.len() <= maximum {
-            self.send_encoded(encoded).await?;
-            return Ok(());
-        }
-        drop(encoded);
-
-        let plan = plan_response(message, &self.encoding, maximum)?;
-        for chunk in &plan.chunks {
-            let outgoing = plan.message(chunk);
-            self.send(&outgoing).await?;
-        }
-        Ok(())
-    }
-
-    async fn send_encoded(&mut self, encoded: Bytes) -> Result<(), TransportError> {
-        let frame = self.framing.encode_frame(&encoded)?;
-        self.stream.write_all(&frame).await?;
-        self.stream.flush().await?;
-        Ok(())
+        send_response(&mut self.stream, &self.framing, &self.encoding, message).await
     }
 
     pub async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
-        loop {
-            if let Some(frame) = self.pending_frames.pop_front() {
-                return self.encoding.decode(frame).map(Some).map_err(Into::into);
-            }
-            let mut buffer = [0u8; 8192];
-            let count = self.stream.read(&mut buffer).await?;
-            if count == 0 {
-                if self.framing.is_empty() {
-                    return Ok(None);
-                }
-                return Err(TransportError::UnexpectedEof);
-            }
-            self.pending_frames
-                .extend(self.framing.process_bytes(&buffer[..count]));
-        }
+        receive_message(
+            &mut self.stream,
+            &mut self.framing,
+            &self.encoding,
+            &mut self.pending_frames,
+        )
+        .await
     }
 
     pub fn into_inner(self) -> TcpStream {
@@ -121,6 +108,132 @@ impl MessageConnection for BinaryTcpConnection {
     }
 }
 
+impl SplittableMessageConnection for BinaryTcpConnection {
+    fn split(self: Box<Self>) -> (Box<dyn MessageSender>, Box<dyn MessageReceiver>) {
+        let Self {
+            stream,
+            framing,
+            encoding,
+            pending_frames,
+        } = *self;
+        let (reader, writer) = stream.into_split();
+        (
+            Box::new(BinaryTcpSender {
+                stream: writer,
+                framing: framing.clone(),
+                encoding: encoding.clone(),
+            }),
+            Box::new(BinaryTcpReceiver {
+                stream: reader,
+                framing,
+                encoding,
+                pending_frames,
+            }),
+        )
+    }
+}
+
+#[async_trait]
+impl MessageSender for BinaryTcpSender {
+    async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
+        send_message(&mut self.stream, &self.framing, &self.encoding, message).await
+    }
+
+    async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
+        send_response(&mut self.stream, &self.framing, &self.encoding, message).await
+    }
+}
+
+#[async_trait]
+impl MessageReceiver for BinaryTcpReceiver {
+    async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
+        receive_message(
+            &mut self.stream,
+            &mut self.framing,
+            &self.encoding,
+            &mut self.pending_frames,
+        )
+        .await
+    }
+}
+
+async fn send_message<S>(
+    stream: &mut S,
+    framing: &SyncByteLengthFraming,
+    encoding: &BinaryEncoding,
+    message: &Message,
+) -> Result<(), TransportError>
+where
+    S: AsyncWrite + Unpin,
+{
+    let encoded = encoding.encode(message)?;
+    send_encoded(stream, framing, encoded).await
+}
+
+async fn send_response<S>(
+    stream: &mut S,
+    framing: &SyncByteLengthFraming,
+    encoding: &BinaryEncoding,
+    message: &Message,
+) -> Result<(), TransportError>
+where
+    S: AsyncWrite + Unpin,
+{
+    let maximum = framing.max_payload_length();
+    let encoded = encoding.encode(message)?;
+    if encoded.len() <= maximum {
+        send_encoded(stream, framing, encoded).await?;
+        return Ok(());
+    }
+    drop(encoded);
+
+    let plan = plan_response(message, encoding, maximum)?;
+    for chunk in &plan.chunks {
+        let outgoing = plan.message(chunk);
+        send_message(stream, framing, encoding, &outgoing).await?;
+    }
+    Ok(())
+}
+
+async fn send_encoded<S>(
+    stream: &mut S,
+    framing: &SyncByteLengthFraming,
+    encoded: Bytes,
+) -> Result<(), TransportError>
+where
+    S: AsyncWrite + Unpin,
+{
+    let frame = framing.encode_frame(&encoded)?;
+    stream.write_all(&frame).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+async fn receive_message<S>(
+    stream: &mut S,
+    framing: &mut SyncByteLengthFraming,
+    encoding: &BinaryEncoding,
+    pending_frames: &mut VecDeque<Bytes>,
+) -> Result<Option<Message>, TransportError>
+where
+    S: AsyncRead + Unpin,
+{
+    loop {
+        if let Some(frame) = pending_frames.pop_front() {
+            return encoding.decode(frame).map(Some).map_err(Into::into);
+        }
+        let mut buffer = [0u8; 8192];
+        let count = stream.read(&mut buffer).await?;
+        if count == 0 {
+            if framing.is_empty() {
+                return Ok(None);
+            }
+            return Err(TransportError::UnexpectedEof);
+        }
+        pending_frames.extend(framing.process_bytes(&buffer[..count]));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -128,6 +241,7 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
 
     use super::BinaryTcpConnection;
+    use crate::messaging::SplittableMessageConnection;
     use crate::{Message, Path, Sample, SampleTree, Timestamp, Value};
 
     #[tokio::test]
@@ -140,6 +254,22 @@ mod tests {
         assert!(connection.stream.nodelay().unwrap());
         drop(connection);
         drop(server);
+    }
+
+    fn message() -> Message {
+        let time = Timestamp::from_unix_seconds(1_700_000_000.125).unwrap();
+        let samples = (0..1000)
+            .map(|index| {
+                Sample::new(
+                    Value::Integer(index),
+                    Some(Timestamp::from_unix_micros(time.as_unix_micros() + index)),
+                )
+            })
+            .collect();
+        Message::data(
+            Path::from(["device", "history"]),
+            SampleTree::new(samples, BTreeMap::new()),
+        )
     }
 
     #[tokio::test]
@@ -157,25 +287,38 @@ mod tests {
 
         let stream = TcpStream::connect(address).await.unwrap();
         let mut client = BinaryTcpConnection::new(stream);
-        let time = Timestamp::from_unix_seconds(1_700_000_000.125).unwrap();
-        let samples = (0..1000)
-            .map(|index| {
-                Sample::new(
-                    Value::Integer(index),
-                    Some(Timestamp::from_unix_micros(time.as_unix_micros() + index)),
-                )
-            })
-            .collect();
-        let message = Message::data(
-            Path::from(["device", "history"]),
-            SampleTree::new(samples, BTreeMap::new()),
-        );
+        let message = message();
         assert_eq!(message.data.total_samples(), 1000);
         for _ in 0..20 {
             client.send(&message).await.unwrap();
         }
         for _ in 0..20 {
             assert_eq!(client.receive().await.unwrap(), Some(message.clone()));
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn split_round_trips_messages_over_loopback() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (mut sender, mut receiver) = Box::new(BinaryTcpConnection::new(stream)).split();
+            for _ in 0..20 {
+                let message = receiver.receive().await.unwrap().unwrap();
+                sender.send(&message).await.unwrap();
+            }
+        });
+
+        let stream = TcpStream::connect(address).await.unwrap();
+        let (mut sender, mut receiver) = Box::new(BinaryTcpConnection::new(stream)).split();
+        let message = message();
+        for _ in 0..20 {
+            sender.send(&message).await.unwrap();
+        }
+        for _ in 0..20 {
+            assert_eq!(receiver.receive().await.unwrap(), Some(message.clone()));
         }
         server.await.unwrap();
     }

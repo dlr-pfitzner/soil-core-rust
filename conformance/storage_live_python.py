@@ -7,6 +7,7 @@ from pathlib import Path
 
 LARGE_SAMPLES = 6000
 LARGE_CHUNK = 128
+PIPELINE_SMALL = 32
 
 
 def scenario_tree():
@@ -128,6 +129,44 @@ async def run_python_large_client(port):
         await socket.close()
 
 
+async def run_python_pipeline_client(port):
+    from soil.data import Path, SampleTree, Timestamp, Value
+
+    socket, connection, remote = await connect(port, timeout=5)
+    try:
+        large_path = Path.of("pipeline-large")
+        for start in range(0, LARGE_SAMPLES, LARGE_CHUNK):
+            await remote.accept(
+                large_chunk(start, min(start + LARGE_CHUNK, LARGE_SAMPLES)), large_path
+            ).wait()
+        small_paths = []
+        for index in range(PIPELINE_SMALL):
+            path = Path.of(f"pipeline-{index}")
+            await remote.accept(
+                SampleTree.ofValue(
+                    Value(index),
+                    Timestamp.fromTimeIntervalSince1970(1_800_000_000 + index),
+                ),
+                path,
+            ).wait()
+            small_paths.append(path)
+
+        large_task = asyncio.create_task(remote.tree(large_path))
+        small_tasks = [
+            asyncio.create_task(remote.tree(path)) for path in small_paths
+        ]
+        large = await large_task
+        small = await asyncio.gather(*small_tasks)
+        return {
+            "large": large.totalNumberOfSamples,
+            "small": [tree.samples[0].value.value for tree in small],
+        }
+    finally:
+        await remote.close()
+        await connection.close()
+        await socket.close()
+
+
 def run_rust_client(binary, port, command="client"):
     return subprocess.run(
         [str(binary), command, f"127.0.0.1:{port}"],
@@ -145,6 +184,15 @@ def parse_rust_result(result):
     if len(lines) != 2:
         raise AssertionError(f"unexpected Rust output: {result.stdout}")
     return json.loads(lines[0]), json.loads(lines[1])
+
+
+def parse_rust_pipeline_result(result):
+    if result.returncode != 0:
+        raise AssertionError(f"Rust pipeline client failed: {result.stderr}")
+    lines = result.stdout.strip().splitlines()
+    if len(lines) != 1:
+        raise AssertionError(f"unexpected Rust pipeline output: {result.stdout}")
+    return json.loads(lines[0])
 
 
 def check_result(actual):
@@ -167,7 +215,12 @@ def check_large_result(actual):
         )
 
 
-async def rust_server(binary, large=False):
+def check_pipeline_result(actual):
+    if actual["large"] != LARGE_SAMPLES or actual["small"] != list(range(PIPELINE_SMALL)):
+        raise AssertionError(f"pipeline result mismatch: {actual}")
+
+
+async def rust_server(binary, large=False, pipeline=False):
     process = subprocess.Popen(
         [str(binary), "serve", "127.0.0.1:0"],
         stdout=subprocess.PIPE,
@@ -179,7 +232,10 @@ async def rust_server(binary, large=False):
         if not address:
             raise AssertionError(f"Rust server did not start: {process.stderr.read()}")
         port = int(address.rsplit(":", 1)[1])
-        if large:
+        if pipeline:
+            result = await run_python_pipeline_client(port)
+            check_pipeline_result(result)
+        elif large:
             result = await run_python_large_client(port)
             check_large_result(result)
         else:
@@ -188,7 +244,12 @@ async def rust_server(binary, large=False):
         process.wait(timeout=5)
         if process.returncode != 0:
             raise AssertionError(f"Rust server failed: {process.stderr.read()}")
-        suffix = " (large split response)" if large else ""
+        if pipeline:
+            suffix = " (pipelined requests)"
+        elif large:
+            suffix = " (large split response)"
+        else:
+            suffix = ""
         print(f"ok Rust HostedStorage / Python RemoteStorage{suffix}")
     finally:
         if process.poll() is None:
@@ -228,6 +289,12 @@ async def python_server(binary):
         )
         check_large_result(parse_rust_result(result))
         print("ok Python HostedStorage / Rust RemoteStorage (large split response)")
+
+        result = await asyncio.to_thread(
+            run_rust_client, binary, port, "pipeline-client"
+        )
+        check_pipeline_result(parse_rust_pipeline_result(result))
+        print("ok Python HostedStorage / Rust RemoteStorage (pipelined requests)")
     finally:
         await server.stop()
         for stream, connection, hosted in connections:
@@ -248,6 +315,7 @@ async def main():
     if args.mode in ("all", "rust-server"):
         await rust_server(args.rust_binary)
         await rust_server(args.rust_binary, large=True)
+        await rust_server(args.rust_binary, pipeline=True)
     if args.mode in ("all", "python-server"):
         await python_server(args.rust_binary)
 
