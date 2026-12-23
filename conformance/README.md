@@ -164,6 +164,20 @@ python3 conformance/subscriptions_live_python.py \
   --mode reconnect
 ```
 
+## Live composition interoperability
+
+`composition_live_python.py` runs the same deterministic TM/TC scenario in both directions: Rust `CompositeComponent` with Python `StoragePeer`, then Python `CompositeComponent` with Rust `StoragePeer`. Each side mounts an observable storage and a device implementing receiver, distributor, requester and subscriber roles. The scenario covers mount accept/read/delete routing, filtered storage echoes, unfiltered distributor responses, a nested requester read, subscriber prefixing and duplicate suppression. A `start` command makes the device install its temperature subscription and emit a ready update; later steps wait for one exact update each, so no fixed sleeps are used. The final result compares all update paths and values, stored and deleted samples, and exactly one `seen` update.
+
+```bash
+cargo build --bin soil-composition-node
+python3 conformance/composition_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-composition-node \
+  --mode all
+```
+
+The modes `rust-server` and `python-server` run one direction independently. `StoragePeer` delivers Data without a request ID to both hosted and remote receivers, retains wire order for non-response messages and lets response Data bypass pending hosted work. This prevents a nested remote read during hosted accept from deadlocking the router. All listeners bind explicitly to loopback.
+
 ## Response and parser hardening
 
 `crates/soil-core/src/adapters/remote_storage/response_tests.rs` runs response timeout, EOF, transport-error, count, late-chunk and missing-count cases in both sequential and pipelined modes. Incomplete responses remain best-effort successes. A response without a count uses the configured idle timeout, so a later count can still be considered.

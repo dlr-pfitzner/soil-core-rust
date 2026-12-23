@@ -13,7 +13,7 @@ pub use messaging::{Message, MessageType};
 
 pub mod component {
     pub use crate::adapters::{
-        HostedObservableStorage, HostedStorage, RemoteObservableStorage, RemoteStorage,
+        HostedObservableStorage, HostedStorage, RemoteObservableStorage, RemoteStorage, StoragePeer,
     };
     pub use crate::components::{
         AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncRequester,
