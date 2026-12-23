@@ -1,4 +1,7 @@
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::task::Poll;
 
 use async_trait::async_trait;
 
@@ -69,6 +72,46 @@ struct Target {
     path: Path,
     depth: Option<u64>,
     relative: Path,
+}
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+async fn join_all<T>(futures: Vec<BoxFuture<'_, T>>) -> Vec<T> {
+    let mut futures = futures;
+    let mut outputs = std::iter::repeat_with(|| None)
+        .take(futures.len())
+        .collect::<Vec<Option<T>>>();
+    poll_fn(move |context| {
+        for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
+            if output.is_some() {
+                continue;
+            }
+            if let Poll::Ready(value) = future.as_mut().poll(context) {
+                *output = Some(value);
+            }
+        }
+        if outputs.iter().any(Option::is_none) {
+            Poll::Pending
+        } else {
+            Poll::Ready(
+                outputs
+                    .iter_mut()
+                    .map(|output| output.take().expect("completed output missing"))
+                    .collect(),
+            )
+        }
+    })
+    .await
+}
+
+async fn join_results<T>(
+    futures: Vec<BoxFuture<'_, Result<T, ComponentError>>>,
+) -> Result<Vec<T>, ComponentError> {
+    let mut values = Vec::with_capacity(futures.len());
+    for result in join_all(futures).await {
+        values.push(result?);
+    }
+    Ok(values)
 }
 
 struct CompositeInner {
@@ -292,27 +335,31 @@ impl CompositeComponent {
     }
 
     pub async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
+        let mut work: Vec<BoxFuture<'_, Result<(), ComponentError>>> = Vec::new();
         for target in self.targets(&path, None) {
             let Some(subtree) = tree.existing_node(&target.relative).cloned() else {
                 continue;
             };
             let receiver = target.mount.roles.receiver.clone();
-            if let Some(receiver) = &receiver {
-                receiver
-                    .accept(subtree.clone(), target.path.clone())
-                    .await?;
+            if let Some(receiver) = receiver.clone() {
+                let subtree = subtree.clone();
+                let path = target.path.clone();
+                work.push(Box::pin(
+                    async move { receiver.accept(subtree, path).await },
+                ));
             }
             if target.mount.roles.subscriber.is_some() {
                 let subscription_receiver = target.mount.prefix_observable.receiver();
                 if !optional_ptr_eq(&receiver, &subscription_receiver) {
-                    target
-                        .mount
-                        .prefix_observable
-                        .distribute(subtree, target.path.clone())
-                        .await?;
+                    let observable = target.mount.prefix_observable.clone();
+                    let path = target.path.clone();
+                    work.push(Box::pin(async move {
+                        observable.distribute(subtree, path).await
+                    }));
                 }
             }
         }
+        join_results(work).await?;
         Ok(())
     }
 
@@ -322,31 +369,40 @@ impl CompositeComponent {
             .into_iter()
             .filter(|target| target.mount.roles.provider.is_some())
             .collect();
-        let mut result = SampleTree::empty();
+        let mut work: Vec<BoxFuture<'_, Result<(Path, SampleTree), ComponentError>>> = Vec::new();
         for target in targets {
             let provider = target.mount.roles.provider.expect("filtered provider");
+            let relative = target.relative.clone();
             let mut target_query = query.clone();
             target_query.path = target.path;
             target_query.depth = target.depth;
-            let tree = provider.read(target_query).await?;
-            if target.relative.is_empty() {
+            work.push(Box::pin(async move {
+                let tree = provider.read(target_query).await?;
+                Ok((relative, tree))
+            }));
+        }
+        let mut result = SampleTree::empty();
+        for (relative, tree) in join_results(work).await? {
+            if relative.is_empty() {
                 return Ok(tree);
             }
-            result.merge_at_path(&tree, &target.relative);
+            result.merge_at_path(&tree, &relative);
         }
         Ok(result)
     }
 
     pub async fn delete(&self, query: Query) -> Result<(), ComponentError> {
+        let mut work: Vec<BoxFuture<'_, Result<(), ComponentError>>> = Vec::new();
         for target in self.targets(&query.path, query.depth) {
-            let Some(storage) = &target.mount.roles.storage else {
+            let Some(storage) = target.mount.roles.storage.clone() else {
                 continue;
             };
             let mut target_query = query.clone();
             target_query.path = target.path;
             target_query.depth = target.depth;
-            storage.delete(target_query).await?;
+            work.push(Box::pin(async move { storage.delete(target_query).await }));
         }
+        join_results(work).await?;
         Ok(())
     }
 
@@ -431,16 +487,22 @@ impl CompositeComponent {
         path: Path,
         depth: Option<u64>,
     ) -> Result<(), ComponentError> {
+        let mut work: Vec<BoxFuture<'_, Result<(), ComponentError>>> = Vec::new();
         for target in self.targets(&path, depth) {
-            let Some(observable) = &target.mount.roles.observable else {
+            let Some(observable) = target.mount.roles.observable.clone() else {
                 continue;
             };
-            match kind {
-                RuleKind::Include => observable.include(target.path, target.depth).await?,
-                RuleKind::Exclude => observable.exclude(target.path, target.depth).await?,
-                RuleKind::Delete => observable.delete_rules(target.path, target.depth).await?,
-            }
+            let path = target.path;
+            let depth = target.depth;
+            work.push(Box::pin(async move {
+                match kind {
+                    RuleKind::Include => observable.include(path, depth).await,
+                    RuleKind::Exclude => observable.exclude(path, depth).await,
+                    RuleKind::Delete => observable.delete_rules(path, depth).await,
+                }
+            }));
         }
+        join_results(work).await?;
         Ok(())
     }
 }

@@ -16,6 +16,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Hosted and remote observable storage over TCP with response/update demultiplexing
 - Generic receiver, provider and storage node views
 - Nodes and composition with mounts, bidirectional path routing, observable proxies, rule history and `resubscribe`
+- Concurrent accept, read, delete and rule-forwarding fan-out with deterministic mount ordering
 - Python-reference composition and TM/TC scenarios ported to Rust, plus remote-adapter loopback coverage
 - Size-aware response splitting, collection and backpressure
 - Response state-machine, parser/framing and response-splitting boundary tests
@@ -37,7 +38,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - **Interoperability:** Python and Java are executable in CI. Python covers bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java covers binary vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects and matched benchmarks; the pinned Java reference has no `FileStorage`. The persistent binary layout has exact Python/Swift vectors. A matched Swift benchmark runs in CI, but no executable Swift interoperability suite exists yet.
 - **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. The size limit is soft across one millisecond. Text/custom formats, alternative naming, multi-process access, multi-segment transactions and power-loss durability are not implemented. Required corrupt segments return errors; unaffected corrupt segments are not read.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots and deletion updates are not added automatically; they are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
-- **Nodes and composition:** generic nodes and the Python mounting, routing and observable-proxy semantics are implemented and tested, including TM/TC flows and a real remote-adapter loopback. Typed node variants, parallel fan-out and live Python/Java composition suites remain open.
+- **Nodes and composition:** generic nodes and the Python mounting, routing and observable-proxy semantics are implemented and tested, including TM/TC flows, a real remote-adapter loopback and concurrent fan-out barrier tests. Typed node variants and live Python/Java composition suites remain open.
 - **Reconnecting:** the opt-in wrapper supports serialized and pipelined adapters, but sends are asynchronous and retries are at least once rather than exactly once. Subscription and other server-side state must be recreated with `on_open`; it is not restored implicitly. See [the reconnecting guide](reconnecting.md).
 
 ## Not implemented yet
@@ -53,4 +54,4 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 
 The implemented vertical path is suitable for experiments, conformance work and performance comparisons. It should not yet be treated as a complete or stable replacement for the Python, Java or Swift implementations.
 
-The next technical priorities are live cross-language composition interoperability, remaining core components and transports, measured persistent-storage optimizations and broader cross-language performance evidence.
+The next technical priorities are typed nodes, live cross-language composition interoperability, remaining core components and transports, measured persistent-storage optimizations and broader cross-language performance evidence.
