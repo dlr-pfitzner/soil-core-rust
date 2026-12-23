@@ -18,8 +18,13 @@ pub mod component {
     pub use crate::components::{
         AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncRequester,
         AsyncStorage, AsyncSubscriber, ComponentError, ComponentRoles, CompositeComponent,
-        ObservableStorage, Provider, ProviderNode, Receiver, ReceiverNode, Storage, StorageNode,
-        SubscriberHandle, SubscriptionUpdate,
+        DataProviderNode, DataReceiverNode, DataStorageNode, DataValue, DoubleProviderNode,
+        DoubleReceiverNode, DoubleStorageNode, DoubleValue, IntProviderNode, IntReceiverNode,
+        IntStorageNode, IntegerValue, NodeValue, ObservableStorage, PathProviderNode,
+        PathReceiverNode, PathStorageNode, PathValue, Provider, ProviderNode, Receiver,
+        ReceiverNode, Storage, StorageNode, StringProviderNode, StringReceiverNode,
+        StringStorageNode, StringValue, SubscriberHandle, SubscriptionUpdate, TypedProviderNode,
+        TypedReceiverNode, TypedStorageNode,
     };
 }
 
