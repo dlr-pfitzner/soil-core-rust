@@ -6,6 +6,7 @@ mod provider;
 mod receiver;
 pub(crate) mod roles;
 mod storage;
+mod typed_node;
 
 pub use error::ComponentError;
 pub use node::{ProviderNode, ReceiverNode, StorageNode};
@@ -16,9 +17,18 @@ pub use provider::{AsyncProvider, Provider};
 pub use receiver::{AsyncReceiver, Receiver};
 pub use roles::{AsyncDistributor, AsyncObservable, AsyncRequester, AsyncSubscriber};
 pub use storage::{AsyncStorage, Storage};
+pub use typed_node::{
+    DataProviderNode, DataReceiverNode, DataStorageNode, DataValue, DoubleProviderNode,
+    DoubleReceiverNode, DoubleStorageNode, DoubleValue, IntProviderNode, IntReceiverNode,
+    IntStorageNode, IntegerValue, NodeValue, PathProviderNode, PathReceiverNode, PathStorageNode,
+    PathValue, StringProviderNode, StringReceiverNode, StringStorageNode, StringValue,
+    TypedProviderNode, TypedReceiverNode, TypedStorageNode,
+};
 
 mod composition;
 #[cfg(test)]
 mod composition_tests;
+#[cfg(test)]
+mod typed_node_tests;
 
 pub use composition::{ComponentRoles, CompositeComponent};
