@@ -45,6 +45,6 @@ The normative references are the SOIL documentation files for the data model, co
 - `RemoteObservableStorage::new` uses a dedicated split receiver with one in-flight read; `pipelined` and `pipelined_with_limits` enable bounded concurrent reads. Both require `SplittableMessageConnection`. Existing `RemoteStorage` behavior is unchanged and does not expose subscriptions.
 - Reconnecting and further capability limits are not complete yet. Java and Swift interoperability runners are planned. The current executable cross-language check uses the pinned Python reference.
 - Criterion provides the Rust baseline, and `conformance/benchmark_compare.py` provides matched Rust/Python measurements. Java and Swift benchmark runners are still planned.
-- Fuzz CI uses fixed seeds and bounded run counts with Stable Rust and `--sanitizer none`. It supplements deterministic boundary tests but is not an exhaustive fuzz campaign or an ASAN guarantee.
+- Fuzz CI uses fixed seeds and bounded run counts with Stable Rust and `--sanitizer none`. Targets cover binary messages and values, framing, and arbitrary persistent sample files through the public `FileStorage` API, including verification that unreadable files are not overwritten by a subsequent accept. These checks supplement deterministic boundary tests but are not an exhaustive fuzz campaign or an ASAN guarantee.
 
 Every stable release must revisit this document and either implement or explicitly document each limit.

@@ -43,7 +43,7 @@ The first vertical slice contains:
 - Binary message and value encodings with deterministic output
 - Validation for truncation, trailing data, counts, unknown types, timestamps and nesting
 - Deterministic response-state, parser/framing and response-splitting boundary tests
-- Bounded `cargo-fuzz` smoke targets for binary decoding and framing in a separate fuzz workspace
+- Bounded `cargo-fuzz` smoke targets for binary decoding, framing and persistent sample files in a separate fuzz workspace
 - Sync-byte framing with fragmentation and resynchronization
 - Synchronous history and current-state memory storage with range, depth and count queries
 - Single-segment `FileStorage` with sync/async traits, append, atomic backfill/delete rewrites and restart persistence
@@ -76,6 +76,7 @@ cargo fmt --all -- --check
 cargo bench --workspace --no-run
 cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
 
 Run the Python interoperability check with a local Python core checkout:

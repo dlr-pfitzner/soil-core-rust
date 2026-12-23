@@ -111,7 +111,7 @@ The modes `rust-server` and `python-server` can be run independently. CI execute
 
 `crates/soil-core/tests/parser_robustness.rs` covers arbitrary inputs without panics, strict message prefixes, overlong VarInt acceptance with canonical re-encoding, upper VarInt boundaries, impossible counts, excessive nesting, fragmentation, payload sync bytes, invalid lengths, incomplete frames and custom sync sequences. `data_message_splitter.rs` additionally checks sample-count/VarInt boundaries, variable-width values and empty trees.
 
-The separate `fuzz/` workspace contains `binary_decode` and `framing` targets. CI installs `cargo-fuzz` 0.13.2 and runs each target for 10,000 iterations with seed 1 and a 4,096-byte input limit. Stable Rust is used with `--sanitizer none`; these are bounded smoke checks, not an ASAN campaign or exhaustive proof.
+The separate `fuzz/` workspace contains `binary_decode`, `framing` and `file_storage` targets. The file-storage target writes arbitrary bytes to a temporary `samples.bin`, exercises read and accept through the public `FileStorage` API, and checks that unreadable input is not overwritten and that no additional files are created. CI installs `cargo-fuzz` 0.13.2 and runs each target for 10,000 iterations with seed 1 and a 4,096-byte input limit. Stable Rust is used with `--sanitizer none`; these are bounded smoke checks, not an ASAN campaign or exhaustive proof.
 
 ```bash
 cargo install cargo-fuzz --version 0.13.2 --locked
@@ -119,6 +119,7 @@ cargo fmt --manifest-path fuzz/Cargo.toml --all -- --check
 cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
 cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
 
 ## Matched Rust/Python benchmarks
