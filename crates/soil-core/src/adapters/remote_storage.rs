@@ -128,7 +128,7 @@ async fn read_remote(inner: &mut RemoteInner, query: Query) -> Result<SampleTree
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex as StdMutex;
     use std::time::Duration;
 
@@ -137,9 +137,9 @@ mod tests {
 
     use super::RemoteStorage;
     use crate::adapters::HostedStorage;
-    use crate::storage::{MemoryStorage, Query};
+    use crate::storage::{MemoryStorage, Query, Receiver};
     use crate::transport::{BinaryTcpConnection, MessageConnection, TransportError};
-    use crate::{Message, MessageType, Path, SampleTree, Timestamp, Value};
+    use crate::{Message, MessageType, Path, Sample, SampleTree, Timestamp, Value};
 
     #[tokio::test]
     async fn local_and_remote_storage_work_over_loopback() {
@@ -173,6 +173,113 @@ mod tests {
         remote.delete(Query::new(path.clone())).await.unwrap();
         let result = remote.read(Query::new(path)).await.unwrap();
         assert!(result.samples.is_empty());
+        drop(remote);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn large_responses_are_split_and_collected_over_loopback() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let local = std::sync::Arc::new(MemoryStorage::new());
+        let path = Path::from(["device", "history"]);
+        let samples = (0..6000)
+            .map(|index| {
+                Sample::new(
+                    Value::Integer(index),
+                    Some(Timestamp::from_unix_micros(1_700_000_000_000_000 + index)),
+                )
+            })
+            .collect();
+        local
+            .accept(
+                &SampleTree {
+                    samples,
+                    children: BTreeMap::new(),
+                },
+                &path,
+            )
+            .unwrap();
+        let server_storage = local.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut hosted =
+                HostedStorage::new(server_storage, Box::new(BinaryTcpConnection::new(stream)));
+            hosted.run().await.unwrap();
+        });
+
+        let stream = TcpStream::connect(address).await.unwrap();
+        let remote = RemoteStorage::new(
+            Box::new(BinaryTcpConnection::new(stream)),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+        );
+        let result = remote.read(Query::new(path)).await.unwrap();
+        assert_eq!(result.total_samples(), 6000);
+        assert_eq!(result.samples[0].value, Value::Integer(5999));
+        assert_eq!(result.samples[5999].value, Value::Integer(0));
+        drop(remote);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn mixed_small_and_large_workloads_make_progress() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let local = std::sync::Arc::new(MemoryStorage::new());
+        let server_storage = local.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut hosted =
+                HostedStorage::new(server_storage, Box::new(BinaryTcpConnection::new(stream)));
+            hosted.run().await.unwrap();
+        });
+
+        let stream = TcpStream::connect(address).await.unwrap();
+        let remote = RemoteStorage::new(
+            Box::new(BinaryTcpConnection::new(stream)),
+            Duration::from_secs(5),
+            Duration::from_millis(20),
+        );
+        let large_path = Path::from(["large"]);
+        for start in (0..6000).step_by(256) {
+            let end = (start + 256).min(6000);
+            let samples = (start..end)
+                .map(|index| {
+                    Sample::new(
+                        Value::Integer(index),
+                        Some(Timestamp::from_unix_micros(1_700_000_000_000_000 + index)),
+                    )
+                })
+                .collect();
+            remote
+                .accept(
+                    SampleTree {
+                        samples,
+                        children: BTreeMap::new(),
+                    },
+                    large_path.clone(),
+                )
+                .await
+                .unwrap();
+
+            let mut small_path = Path::from(["devices"]);
+            small_path.push(format!("device-{start}"));
+            remote
+                .accept(
+                    SampleTree::of_value(
+                        Value::Integer(start),
+                        Some(Timestamp::from_unix_micros(1_800_000_000_000_000 + start)),
+                    ),
+                    small_path.clone(),
+                )
+                .await
+                .unwrap();
+            let small = remote.read(Query::new(small_path)).await.unwrap();
+            assert_eq!(small.samples[0].value, Value::Integer(start));
+        }
+        let large = remote.read(Query::new(large_path)).await.unwrap();
+        assert_eq!(large.total_samples(), 6000);
         drop(remote);
         server.await.unwrap();
     }

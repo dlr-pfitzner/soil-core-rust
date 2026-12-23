@@ -22,6 +22,17 @@ Transport: TCP · UDP · WebSocket / custom
 
 Layers are described by traits and composed generically. Dynamic dispatch is intended for runtime plugin boundaries rather than every hot-path call. Encoding and framing are synchronous; asynchronous execution belongs at waiting I/O boundaries.
 
+## Project layout
+
+The crate mirrors the SOIL layers and keeps each component in its own file:
+
+- `data/`: values, paths, timestamps, samples and sample trees
+- `components/`: receiver, provider and storage interfaces
+- `storage/`: query model and in-memory storage implementations
+- `adapters/`: hosted and remote storage
+- `messaging/`: messages, connections and response splitting
+- `encoding/`, `framing/`, `transport/`: replaceable wire layers
+
 ## Current increment
 
 The first vertical slice contains:
@@ -35,11 +46,13 @@ The first vertical slice contains:
 - Linear batch merges and direct deletion without cloning subtrees
 - A binary TCP connection codec tested over loopback
 - Async component traits with hosted and remote storage, request IDs, timeouts and split-response collection
-- Live TCP write/read/delete interoperability with Python in both directions
+- Size-aware response splitting with standard Data messages and per-chunk TCP backpressure
+- `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
+- Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses
 - 18 binary vectors checked in both directions and six storage operation sequences cross-checked with Python
-- Criterion benchmarks for small messages, large trees, framing and storage operations
+- Criterion benchmarks for small messages, large trees, framing, storage operations and end-to-end network workloads
 
-This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, nodes, composition, reconnecting, additional transports, large-response splitting and persistent storage are still planned. Remote operations are currently serialized per client for correctness; concurrent request pipelining is a later optimization.
+This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, nodes, composition, reconnecting, additional transports and persistent storage are still planned. Remote operations are currently serialized per client for correctness; concurrent request pipelining is a later optimization. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
 ## Build and test
 

@@ -2,6 +2,7 @@ use thiserror::Error;
 
 use crate::encoding::{DecodeError, EncodeError};
 use crate::framing::FrameError;
+use crate::messaging::ResponseSplitError;
 
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -13,6 +14,8 @@ pub enum TransportError {
     Decode(#[from] DecodeError),
     #[error(transparent)]
     Frame(#[from] FrameError),
+    #[error(transparent)]
+    ResponseSplit(#[from] ResponseSplitError),
     #[error("connection closed in the middle of a frame")]
     UnexpectedEof,
 }

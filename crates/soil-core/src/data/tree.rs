@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::data::{Path, Timestamp, Value, normalize_name};
 
@@ -30,9 +30,8 @@ impl SampleTree {
             samples: Vec::new(),
             children: BTreeMap::new(),
         };
-        for sample in samples {
-            tree.insert_sample(sample);
-        }
+        let sample_count = samples.len();
+        extend_samples(&mut tree.samples, samples, sample_count);
         for (name, child) in children {
             tree.children.insert(normalize_name(&name), child);
         }
@@ -48,21 +47,15 @@ impl SampleTree {
     }
 
     pub fn insert_sample(&mut self, sample: Sample) {
-        if let Some(existing) = self
-            .samples
-            .iter_mut()
-            .find(|existing| existing.timestamp == sample.timestamp)
-        {
-            *existing = sample;
-        } else {
-            self.samples.push(sample);
-        }
+        insert_sample(&mut self.samples, sample);
     }
 
     pub fn merge(&mut self, other: &SampleTree) {
-        for sample in &other.samples {
-            self.insert_sample(sample.clone());
-        }
+        extend_samples(
+            &mut self.samples,
+            other.samples.iter().cloned(),
+            other.samples.len(),
+        );
         for (name, child) in &other.children {
             self.children
                 .entry(normalize_name(name))
@@ -117,6 +110,42 @@ impl SampleTree {
     }
 }
 
+fn insert_sample(samples: &mut Vec<Sample>, sample: Sample) {
+    if let Some(existing) = samples
+        .iter_mut()
+        .find(|existing| existing.timestamp == sample.timestamp)
+    {
+        *existing = sample;
+    } else {
+        samples.push(sample);
+    }
+}
+
+fn extend_samples<I>(target: &mut Vec<Sample>, added: I, added_len: usize)
+where
+    I: IntoIterator<Item = Sample>,
+{
+    if target.len().saturating_add(added_len) <= 64 {
+        for sample in added {
+            insert_sample(target, sample);
+        }
+        return;
+    }
+
+    let mut indices = HashMap::with_capacity(target.len().saturating_add(added_len));
+    for (index, sample) in target.iter().enumerate() {
+        indices.entry(sample.timestamp).or_insert(index);
+    }
+    for sample in added {
+        if let Some(index) = indices.get(&sample.timestamp).copied() {
+            target[index] = sample;
+        } else {
+            indices.insert(sample.timestamp, target.len());
+            target.push(sample);
+        }
+    }
+}
+
 pub(crate) fn compare_timestamps(left: Option<Timestamp>, right: Option<Timestamp>) -> Ordering {
     match (left, right) {
         (None, None) => Ordering::Equal,
@@ -132,6 +161,55 @@ mod tests {
 
     use super::{Sample, SampleTree};
     use crate::{Timestamp, Value};
+
+    fn samplewise_merge(target: &mut Vec<Sample>, added: &[Sample]) {
+        for sample in added {
+            if let Some(existing) = target
+                .iter_mut()
+                .find(|existing| existing.timestamp == sample.timestamp)
+            {
+                *existing = sample.clone();
+            } else {
+                target.push(sample.clone());
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_merge_matches_samplewise_merge() {
+        let target = (0..100)
+            .map(|index| {
+                Sample::new(
+                    Value::Integer(index),
+                    Some(Timestamp::from_unix_micros(index % 40)),
+                )
+            })
+            .collect::<Vec<_>>();
+        let added = (0..120)
+            .map(|index| {
+                Sample::new(
+                    Value::Integer(1000 + index),
+                    Some(Timestamp::from_unix_micros((index * 7) % 50)),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut actual = SampleTree {
+            samples: target.clone(),
+            children: BTreeMap::new(),
+        };
+        actual.merge(&SampleTree {
+            samples: added.clone(),
+            children: BTreeMap::new(),
+        });
+        let mut expected = target;
+        samplewise_merge(&mut expected, &added);
+        assert_eq!(actual.samples, expected);
+
+        let constructed = SampleTree::new(added.clone(), BTreeMap::new());
+        let mut expected = Vec::new();
+        samplewise_merge(&mut expected, &added);
+        assert_eq!(constructed.samples, expected);
+    }
 
     #[test]
     fn last_duplicate_wins() {

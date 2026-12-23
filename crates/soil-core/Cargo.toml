@@ -27,3 +27,7 @@ harness = false
 [[bench]]
 name = "storage"
 harness = false
+
+[[bench]]
+name = "network"
+harness = false

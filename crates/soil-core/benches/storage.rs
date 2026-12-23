@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
-use soil_core::storage::{MemoryStorage, Provider, Query, Storage};
+use soil_core::components::{Provider, Storage};
+use soil_core::storage::{MemoryStorage, Query};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 
 fn sample_tree(count: i64) -> SampleTree {
