@@ -140,6 +140,7 @@ impl PipelinedStorage {
         done: oneshot::Sender<Result<SampleTree, ComponentError>>,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<(i64, Message), ComponentError> {
+        let generation = self.shared.sender.lock().await.generation();
         let mut requests = self.shared.pending.lock().await;
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(ComponentError::Closed);
@@ -167,6 +168,7 @@ impl PipelinedStorage {
         apply_query(&mut request, &query);
         let pending = PendingRequest::new(
             query,
+            generation,
             done,
             permit,
             self.shared.request_timeout,

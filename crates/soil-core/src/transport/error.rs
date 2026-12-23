@@ -18,4 +18,12 @@ pub enum TransportError {
     ResponseSplit(#[from] ResponseSplitError),
     #[error("connection closed in the middle of a frame")]
     UnexpectedEof,
+    #[error("connection closed")]
+    Closed,
+    #[error("connection interrupted in generation {generation}; reconnecting: {reason}")]
+    Reconnect { generation: u64, reason: String },
+    #[error("connection attempt failed: {0}")]
+    Connect(String),
+    #[error("invalid reconnect configuration: {0}")]
+    InvalidConfiguration(String),
 }

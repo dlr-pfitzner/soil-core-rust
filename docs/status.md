@@ -18,6 +18,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Response state-machine, parser/framing and response-splitting boundary tests
 - Bounded `cargo-fuzz` smoke jobs for binary decoding, framing and persistent sample files
 - Serialized remote storage by default and opt-in bounded request pipelining
+- Opt-in reconnecting connections with retry backoff, bounded/aging queues, explicit lifecycle callbacks and generation-safe pending requests
 - Python binary, storage, file-storage, subscription and live TCP interoperability
 - Rust Criterion benchmarks and a matched Rust/Python benchmark runner
 - Ruff linting for the Python conformance tools
@@ -29,13 +30,13 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and independent single-file/two-segment persistent directories with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
 - **Interoperability:** Python is executable in CI, including bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java and Swift runners are still open; the persistent binary layout has exact Python/Swift vectors but no executable Swift runner yet.
 - **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. The size limit is soft across one millisecond. Text/custom formats, alternative naming, multi-process access, multi-segment transactions and power-loss durability are not implemented. Required corrupt segments return errors; unaffected corrupt segments are not read.
-- **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots, deletion updates and reconnecting are not added automatically; the first two are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
+- **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots and deletion updates are not added automatically; they are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
+- **Reconnecting:** the opt-in wrapper supports serialized and pipelined adapters, but sends are asynchronous and retries are at least once rather than exactly once. Subscription and other server-side state must be recreated with `on_open`; it is not restored implicitly. See [the reconnecting guide](reconnecting.md).
 
 ## Not implemented yet
 
 - JSON, Compact JSON and Protobuf encodings
 - Nodes and composition
-- Reconnecting connections
 - Additional transports such as UDP and WebSocket
 - Custom persistent storage formats and alternative directory naming
 - Java and Swift interoperability runners

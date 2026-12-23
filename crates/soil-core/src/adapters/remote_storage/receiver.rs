@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use crate::components::{AsyncReceiver, ComponentError};
 use crate::messaging::MessageReceiver;
 use crate::storage::{Query, read_node};
+use crate::transport::TransportError;
 use crate::{Message, MessageType, SampleTree};
 
 pub(super) type SharedRequest = Arc<Mutex<PendingRequest>>;
@@ -16,6 +17,7 @@ pub(super) type PendingMap = Arc<Mutex<HashMap<i64, SharedRequest>>>;
 
 pub(super) struct PendingRequest {
     query: Query,
+    generation: u64,
     result: SampleTree,
     received: u64,
     expected: Option<u64>,
@@ -29,6 +31,7 @@ pub(super) struct PendingRequest {
 impl PendingRequest {
     pub(super) fn new(
         query: Query,
+        generation: u64,
         done: oneshot::Sender<Result<SampleTree, ComponentError>>,
         permit: OwnedSemaphorePermit,
         request_timeout: Duration,
@@ -37,6 +40,7 @@ impl PendingRequest {
         let now = Instant::now();
         Self {
             query,
+            generation,
             result: SampleTree::empty(),
             received: 0,
             expected: None,
@@ -108,6 +112,18 @@ pub(super) async fn run(
             Ok(None) => {
                 closed.store(true, Ordering::Release);
                 finish_all(&pending).await;
+                if receiver.is_reconnecting() {
+                    closed.store(false, Ordering::Release);
+                    continue;
+                }
+                return;
+            }
+            Err(TransportError::Reconnect { generation, .. }) => {
+                finish_disconnected(&pending, generation).await;
+                if receiver.is_reconnecting() {
+                    continue;
+                }
+                closed.store(true, Ordering::Release);
                 return;
             }
             Err(error) => {
@@ -173,6 +189,27 @@ async fn route(
         }
     }
     Ok(())
+}
+
+async fn finish_disconnected(pending: &PendingMap, generation: u64) {
+    let requests = pending
+        .lock()
+        .await
+        .iter()
+        .map(|(id, request)| (*id, request.clone()))
+        .collect::<Vec<_>>();
+    let mut affected = Vec::new();
+    for (id, request) in requests {
+        if request.lock().await.generation <= generation {
+            affected.push(id);
+        }
+    }
+    for id in affected {
+        let request = pending.lock().await.remove(&id);
+        if let Some(request) = request {
+            request.lock().await.finish();
+        }
+    }
 }
 
 async fn finish_all(pending: &PendingMap) {

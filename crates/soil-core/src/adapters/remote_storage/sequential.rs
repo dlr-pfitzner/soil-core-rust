@@ -7,6 +7,7 @@ use crate::adapters::query::apply_query;
 use crate::components::ComponentError;
 use crate::messaging::MessageConnection;
 use crate::storage::{Query, read_node};
+use crate::transport::TransportError;
 use crate::{Message, MessageType, Path, SampleTree};
 
 pub(super) struct SequentialStorage {
@@ -72,6 +73,7 @@ async fn read_remote(
     let mut request = Message::request(query.path.clone());
     request.id = Some(id);
     apply_query(&mut request, &query);
+    let operation_generation = inner.connection.generation();
     inner.connection.send(&request).await?;
 
     let started = Instant::now();
@@ -92,6 +94,15 @@ async fn read_remote(
         let message = match next {
             Ok(Ok(Some(message))) => message,
             Ok(Ok(None)) | Err(_) => break,
+            Ok(Err(TransportError::Reconnect {
+                generation: disconnected,
+                ..
+            })) => {
+                if operation_generation <= disconnected {
+                    break;
+                }
+                continue;
+            }
             Ok(Err(error)) => return Err(error.into()),
         };
         if message.message_type != MessageType::Data || message.id != Some(id) {
