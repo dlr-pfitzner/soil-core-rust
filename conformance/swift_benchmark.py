@@ -12,6 +12,7 @@ PACKAGE_DIRECTORY = Path(__file__).parent / "swift"
 SCENARIOS = (
     "small_sequential",
     "large",
+    "nested_large",
     "mixed",
     "reads_sequential",
     "reads_pipelined",
