@@ -81,7 +81,7 @@ python3 conformance/java_interop.py \
   --mode all
 ```
 
-The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Java benchmarks are not covered yet.
+The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Matched Java benchmarks are covered by `benchmark_compare.py`.
 
 ### Java subscriptions
 
@@ -181,7 +181,7 @@ cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
 
-## Matched Rust/Python benchmarks
+## Matched Python/Java/Rust benchmarks
 
 `crates/soil-core/benches/file_storage.rs` provides Criterion baselines for a 1,000-sample batch append, a single append, a full read and a backfill. Additional 256-byte segmented cases use timestamps one millisecond apart and compare batch/single append, full reads, a selective newest-100 read and segment-aware backfill. Temporary directory cleanup is kept outside the timed routine. Preliminary results and the trade-offs are recorded in `docs/benchmarks.md`:
 
@@ -195,19 +195,20 @@ cargo bench --bench file_storage
 cargo bench -p soil-core --bench file_storage_baseline
 ```
 
-`benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core. Both sides use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. The Python host uses 5,957 samples per response message, calculated from the binary wire size and newest-first query order at the default workload. At 6,000 samples both implementations therefore split the response into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test keeps this boundary synchronized with the runner. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
+`benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core, with optional pinned Java measurements through `--java-core`. All runners use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. At 6,000 samples, all three response strategies split the result into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test and the Java self-test keep this boundary synchronized with the runners; the Java self-test also checks request IDs, message counts and unchanged independent Data messages. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
 
 ```bash
 cargo build --release --bin soil-benchmark
 python3 conformance/benchmark_compare.py \
   --python-core /path/to/soil-core-python \
+  --java-core /path/to/soil-core-java \
   --rust-binary target/release/soil-benchmark \
   --iterations 15 --warmup 3 \
   --small-devices 100 --large-samples 6000 \
   --json-out /tmp/soil-benchmark.json
 ```
 
-The runner reports mean, p50, p95 and p99 using nearest-rank percentiles and prints Python/Rust time factors. `--json-out` preserves the raw measurements and statistics. CI runs only a small correctness smoke test with one iteration and no performance thresholds.
+Java 21+ and Maven are required when `--java-core` is used; omitting it preserves the Python/Rust-only mode. The runner reports mean, p50, p95 and p99 using nearest-rank percentiles and prints pairwise time factors. `--json-out` preserves the raw measurements, statistics and Java reference commit. Rust pipelining is limited to 64 requests, while Python and Java start all 100 reads concurrently. The Java host serializes incoming messages and uses synchronous storage joins, so its results describe this harness rather than production Java concurrency. CI runs only small correctness smoke tests with one iteration and no performance thresholds.
 
 Run the Python linter with:
 
@@ -219,5 +220,4 @@ uv tool run ruff check conformance
 
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Java benchmark runners
 - Swift runners

@@ -10,6 +10,8 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from java_interop import JAVA_BENCHMARK_MAIN, JAVA_COMMIT, JavaRunner
+
 RESPONSE_SAMPLES_PER_MESSAGE = 5957
 
 SCENARIOS = (
@@ -218,21 +220,24 @@ async def measure_python(config):
     return measurements
 
 
+def benchmark_arguments(config):
+    return [
+        "--iterations",
+        str(config.iterations),
+        "--warmup",
+        str(config.warmup),
+        "--small-devices",
+        str(config.small_devices),
+        "--large-samples",
+        str(config.large_samples),
+        "--scenario",
+        config.scenario,
+    ]
+
+
 def run_rust(config):
     result = subprocess.run(
-        [
-            str(config.rust_binary),
-            "--iterations",
-            str(config.iterations),
-            "--warmup",
-            str(config.warmup),
-            "--small-devices",
-            str(config.small_devices),
-            "--large-samples",
-            str(config.large_samples),
-            "--scenario",
-            config.scenario,
-        ],
+        [str(config.rust_binary), *benchmark_arguments(config)],
         check=False,
         capture_output=True,
         text=True,
@@ -241,6 +246,21 @@ def run_rust(config):
     if result.returncode != 0:
         raise AssertionError(f"Rust benchmark failed: {result.stderr}")
     return json.loads(result.stdout)
+
+
+def run_java(config):
+    runner = JavaRunner(config.java_core)
+    try:
+        runner.build()
+        self_test = runner.run_as(JAVA_BENCHMARK_MAIN, "self-test", timeout=60)
+        if self_test.stdout.strip() != "ok Java benchmark response splitter":
+            raise AssertionError(f"Java benchmark self-test failed: {self_test.stdout}")
+        result = runner.run_as(
+            JAVA_BENCHMARK_MAIN, *benchmark_arguments(config), timeout=300
+        )
+        return json.loads(result.stdout)
+    finally:
+        runner.close()
 
 
 def percentile(values, percent):
@@ -258,7 +278,7 @@ def summarize(values):
     }
 
 
-def print_report(config, python, rust):
+def print_report(config, measurements):
     print(
         f"iterations={config.iterations} warmup={config.warmup} "
         f"small_devices={config.small_devices} large_samples={config.large_samples}"
@@ -269,8 +289,8 @@ def print_report(config, python, rust):
         if not enabled(config, scenario):
             continue
         statistics_by_implementation[scenario] = {}
-        for implementation, measurements in (("python", python), ("rust", rust)):
-            summary = summarize(measurements[scenario])
+        for implementation, implementation_measurements in measurements.items():
+            summary = summarize(implementation_measurements[scenario])
             statistics_by_implementation[scenario][implementation] = summary
             print(
                 f"{scenario:20} {implementation:7} "
@@ -279,20 +299,24 @@ def print_report(config, python, rust):
                 f"p95={summary['p95'] / 1000.0:.3f} "
                 f"p99={summary['p99'] / 1000.0:.3f}"
             )
-        python_summary = statistics_by_implementation[scenario]["python"]
-        rust_summary = statistics_by_implementation[scenario]["rust"]
-        mean_factor = python_summary["mean"] / rust_summary["mean"]
-        p50_factor = python_summary["p50"] / rust_summary["p50"]
-        print(
-            f"{scenario:20} python/rust factor: "
-            f"mean={mean_factor:.2f}x p50={p50_factor:.2f}x"
-        )
+        for left, right in (("python", "rust"), ("java", "rust"), ("python", "java")):
+            if left not in measurements or right not in measurements:
+                continue
+            left_summary = statistics_by_implementation[scenario][left]
+            right_summary = statistics_by_implementation[scenario][right]
+            mean_factor = left_summary["mean"] / right_summary["mean"]
+            p50_factor = left_summary["p50"] / right_summary["p50"]
+            print(
+                f"{scenario:20} {left}/{right} factor: "
+                f"mean={mean_factor:.2f}x p50={p50_factor:.2f}x"
+            )
     return statistics_by_implementation
 
 
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--python-core", type=Path)
+    parser.add_argument("--java-core", type=Path)
     parser.add_argument("--rust-binary", type=Path, required=True)
     parser.add_argument("--iterations", type=int, default=7)
     parser.add_argument("--warmup", type=int, default=2)
@@ -316,7 +340,13 @@ async def main():
         sys.path.insert(0, str(config.python_core / "src"))
     rust = await asyncio.to_thread(run_rust, config)
     python = await measure_python(config)
-    statistics_by_implementation = print_report(config, python, rust)
+    measurements = {"python": python, "rust": rust}
+    java_commit = None
+    if config.java_core:
+        java = await asyncio.to_thread(run_java, config)
+        measurements = {"python": python, "java": java, "rust": rust}
+        java_commit = JAVA_COMMIT
+    statistics_by_implementation = print_report(config, measurements)
     if config.json_out:
         payload = {
             "config": {
@@ -326,9 +356,11 @@ async def main():
                 "large_samples": config.large_samples,
                 "scenario": config.scenario,
             },
-            "measurements_microseconds": {"python": python, "rust": rust},
+            "measurements_microseconds": measurements,
             "statistics_microseconds": statistics_by_implementation,
         }
+        if java_commit is not None:
+            payload["java_commit"] = java_commit
         config.json_out.write_text(json.dumps(payload, indent=2) + "\n")
 
 

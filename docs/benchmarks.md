@@ -222,30 +222,35 @@ A later full Criterion run used the same environment and 100 measured samples pe
 
 The matched pipelined read workload is approximately **2.05× faster** than the serialized default (about 51% lower elapsed time). `RemoteStorage::new` remains serialized, so existing users do not implicitly pay the pipelining coordination cost. These are single-environment Rust loopback results, not cross-language claims.
 
-## Matched Rust/Python results
+## Matched Python/Java/Rust results
 
-`conformance/benchmark_compare.py` now runs the same scenarios against both implementations. The recorded run used Rust 1.100.1 in release mode, Python core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Linux x86_64 on an Intel Xeon Platinum 8581C, 15 measured iterations and 3 warmup iterations. Both sides used loopback TCP with `TCP_NODELAY`, identical data and write chunks, and connection setup/teardown inside the measured region. At 6,000 samples, both response strategies produced two messages split into 5,957 + 43 samples.
+`conformance/benchmark_compare.py` runs the same five scenarios against each implementation with its own client and host over loopback TCP; these are not cross-direction measurements. The recorded run used Rust 1.100.1 in release mode, Python 3.12.14 with core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Temurin Java 21.0.13.1 with core commit `6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9`, and Linux 6.18.62 x86_64 on an Intel Xeon Platinum 8581C at 2.30 GHz. It used 15 measured iterations and 3 warmup iterations per scenario.
 
-| Scenario | Python mean | Rust mean | Python/Rust mean factor | Rust p95 |
-| --- | ---: | ---: | ---: | ---: |
-| 100 small devices, sequential write/read | 34.932 ms | 4.851 ms | 7.20× | 4.942 ms |
-| 6,000 samples, chunked write and read | 139.497 ms | 3.991 ms | 34.95× | 4.550 ms |
-| Mixed 48 small devices and 6,000 large samples | 151.391 ms | 6.599 ms | 22.94× | 9.801 ms |
-| 100 sequential reads after identical writes | 34.157 ms | 5.107 ms | 6.69× | 7.612 ms |
-| 100 pipelined reads after identical writes | 30.435 ms | 2.311 ms | 13.17× | 4.308 ms |
+All three runners used identical paths, integer values, whole-second timestamps and write chunks, `TCP_NODELAY` on client and server sockets, and connection setup/teardown inside the measured region. At 6,000 samples, every response strategy produced two messages split into 5,957 + 43 samples, not 6,000 independent messages. Cells below show mean / p95 in milliseconds.
 
-The factor is Python elapsed time divided by Rust elapsed time; higher values mean less elapsed time for Rust in this specific scenario. These are preliminary local measurements, not a universal language ranking. Actor model, storage algorithms, response chunking, connection lifecycle and hardware all affect the result. The raw data can be regenerated with `--json-out`; CI runs only a correctness smoke test and has no performance-ratio threshold.
+| Scenario | Python mean / p95 | Java mean / p95 | Rust mean / p95 | Python/Rust mean | Java/Rust mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 small devices, sequential write/read | 37.360 / 46.256 ms | 54.328 / 71.304 ms | 5.277 / 5.704 ms | 7.08× | 10.29× |
+| 6,000 samples, chunked write and read | 148.024 / 163.537 ms | 12.502 / 14.543 ms | 4.263 / 5.042 ms | 34.72× | 2.93× |
+| Mixed 48 small devices and 6,000 large samples | 159.417 / 173.438 ms | 34.756 / 50.089 ms | 6.891 / 7.178 ms | 23.13× | 5.04× |
+| 100 sequential reads after identical writes | 36.308 / 42.596 ms | 42.662 / 48.826 ms | 5.012 / 5.278 ms | 7.24× | 8.51× |
+| 100 pipelined reads after identical writes | 33.405 / 43.823 ms | 18.551 / 36.705 ms | 1.673 / 2.075 ms | 19.96× | 11.09× |
+
+A factor is the numerator implementation's elapsed time divided by the denominator implementation's elapsed time. Important comparability limits are:
+
+- Rust pipelining is capped at 64 in-flight requests, while the Python and Java runners start all 100 reads concurrently.
+- The Java test host serializes incoming messages and uses synchronous storage joins. This is harness behavior, not a statement about production Java concurrency.
+- Actor models, storage algorithms, response collection, connection lifecycle, JIT warmup and hardware all affect the results.
+
+These are preliminary single-environment measurements, not a universal language ranking. The raw data can be regenerated with `--json-out`; CI runs only a correctness smoke test and has no performance-ratio threshold.
 
 ## Remaining cross-language matrix
 
-The shared matrix will be extended to pinned Java and Swift references and additional workloads:
+The shared matrix now covers the pinned Python, Java and Rust references for the five network workloads above. Swift benchmarking and additional workloads remain open:
 
-- many independent small messages
 - one large nested tree
-- mixed small and large traffic
 - fragmented frames
-- memory storage writes and queries
-- TCP throughput and latency
 - subscriber fan-out and slow-receiver isolation
+- additional hardware, longer runs and cross-direction measurements
 
-Java and Swift runners are not implemented yet. No cross-language performance winner is claimed beyond the documented Rust/Python scenario results.
+No universal cross-language performance winner is claimed beyond the documented scenario results.

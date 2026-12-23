@@ -76,9 +76,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node
+      - run: python3 -m pip install 'git+https://github.com/DLR-RB/soil-core-python.git@3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d'
+      - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node --bin soil-benchmark
       - run: python3 conformance/java_interop.py --java-core java-core --vectors conformance/vectors/binary.json --rust-cli target/debug/soil-codec --rust-binary target/debug/soil-storage-node --mode all
       - run: python3 conformance/java_subscriptions.py --java-core java-core --rust-binary target/debug/soil-subscription-node --mode all
       - run: python3 conformance/java_reconnect.py --java-core java-core --storage-binary target/debug/soil-storage-node --subscription-binary target/debug/soil-subscription-node --mode all
+      - run: python3 conformance/benchmark_compare.py --java-core java-core --rust-binary target/debug/soil-benchmark --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
