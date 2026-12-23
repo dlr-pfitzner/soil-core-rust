@@ -22,12 +22,14 @@ Criterion output is written under `target/criterion` and is not committed.
 | `binary` | 40 children with 25 nested samples each | Bulk encoding and decoding for one large device |
 | `framing` | 128 frames with 64, 1,024 or 65,535 bytes each | Small-frame overhead and large-buffer throughput |
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
+| `file_storage` | Batch append, single append, full query and backfill rewrite with 1,000 samples | File encoding, append and rewrite costs |
 | `network` | 100 small devices, sequential vs. pipelined reads, one 6,000-sample device and mixed traffic | End-to-end TCP latency, request pipelining, response splitting and mixed-load progress |
 
 Run only the storage or network benchmarks:
 
 ```bash
 cargo bench -p soil-core --bench storage -- --quick
+cargo bench -p soil-core --bench file_storage
 cargo bench -p soil-core --bench network
 ```
 
@@ -54,6 +56,19 @@ A later full Criterion run after the PR C bulk-merge change measured:
 Write and query improve substantially. The delete results are not claimed as improvements; the older delete values came from quick runs, so a controlled deletion baseline remains a follow-up for the next optimization increment.
 
 Record the Rust version, operating system, CPU, criterion version and release profile with every published result. A shared cross-language runner should additionally record p50/p95/p99 end-to-end latency.
+
+## Local file-storage sanity check
+
+Environment: the same Rust 1.100.1, Linux x86_64, Intel Xeon Platinum 8581C and Criterion 0.5.1 setup as above, optimized bench profile. The command used one second of warmup, two seconds of measurement and ten samples per workload, so these are preliminary local values rather than robust performance claims.
+
+| Workload | Mean time |
+| --- | ---: |
+| Batch append of 1,000 samples | 1.9533 ms |
+| Append one sample to 999 existing samples | 1.4458 ms |
+| Query all 1,000 samples | 1.7561 ms |
+| Backfill one sample and rewrite 1,000 samples | 2.5226 ms |
+
+Run with `cargo bench --bench file_storage -- --warm-up-time 1 --measurement-time 2 --sample-size 10`. Filesystem, hardware and Criterion settings significantly affect these values.
 
 ## Loopback network results
 

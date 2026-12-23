@@ -1,9 +1,39 @@
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
-use soil_core::components::{Provider, Storage};
-use soil_core::storage::{MemoryStorage, Query};
+use soil_core::components::Storage;
+use soil_core::storage::{FileStorage, MemoryStorage, Query};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
+
+static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "soil-core-storage-conformance-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 #[derive(Deserialize)]
 struct VectorFile {
@@ -78,6 +108,36 @@ fn query(data: &QueryData, path: &Path) -> Query {
         .with_count(data.count)
 }
 
+fn accept_case(case: &StorageCase, storage: &dyn Storage) {
+    storage
+        .accept(&tree(&case.tree), &Path::from(case.path.clone()))
+        .unwrap();
+}
+
+fn verify_case(case: &StorageCase, storage: &dyn Storage) {
+    let path = Path::from(case.path.clone());
+    for item in &case.queries {
+        let actual = storage.read(&query(&item.query, &path)).unwrap();
+        assert_eq!(
+            actual,
+            tree(&item.expected),
+            "{} / {}",
+            case.name,
+            item.name
+        );
+    }
+    if let Some(delete) = &case.delete {
+        storage.delete(&query(delete, &path)).unwrap();
+        let actual = storage.read(&Query::new(path)).unwrap();
+        assert_eq!(
+            actual,
+            tree(case.expected_after_delete.as_ref().unwrap()),
+            "{} / delete",
+            case.name
+        );
+    }
+}
+
 #[test]
 fn python_storage_vectors() {
     let input = std::fs::read_to_string(concat!(
@@ -87,35 +147,17 @@ fn python_storage_vectors() {
     .unwrap();
     let vectors: VectorFile = serde_json::from_str(&input).unwrap();
     assert_eq!(vectors.cases.len(), 6);
-    for case in vectors.cases {
-        let storage = MemoryStorage::new();
-        let path = Path::from(case.path.clone());
-        storage
-            .accept_at(
-                &tree(&case.tree),
-                &path,
-                Timestamp::from_unix_seconds(1000.0).unwrap(),
-            )
-            .unwrap();
-        for item in case.queries {
-            let actual = storage.read(&query(&item.query, &path)).unwrap();
-            assert_eq!(
-                actual,
-                tree(&item.expected),
-                "{} / {}",
-                case.name,
-                item.name
-            );
-        }
-        if let Some(delete) = case.delete {
-            storage.delete(&query(&delete, &path)).unwrap();
-            let actual = storage.read(&Query::new(path.clone())).unwrap();
-            assert_eq!(
-                actual,
-                tree(&case.expected_after_delete.unwrap()),
-                "{} / delete",
-                case.name
-            );
-        }
+    for case in &vectors.cases {
+        let memory = MemoryStorage::new();
+        accept_case(case, &memory);
+        verify_case(case, &memory);
+
+        let temporary = TestDirectory::new();
+        let directory = temporary.0.join("data");
+        let file = FileStorage::new(&directory);
+        accept_case(case, &file);
+        drop(file);
+        let reopened = FileStorage::new(&directory);
+        verify_case(case, &reopened);
     }
 }

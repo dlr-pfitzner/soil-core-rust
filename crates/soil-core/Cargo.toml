@@ -29,5 +29,9 @@ name = "storage"
 harness = false
 
 [[bench]]
+name = "file_storage"
+harness = false
+
+[[bench]]
 name = "network"
 harness = false
