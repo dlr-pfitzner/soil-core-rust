@@ -10,6 +10,7 @@ license = "MIT"
 repository = "https://github.com/dlr-pfitzner/soil-core-rust"
 
 [workspace.dependencies]
+async-trait = "0.1"
 bytes = "1"
 criterion = "0.5"
 hex = "0.4"

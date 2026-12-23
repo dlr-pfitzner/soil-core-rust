@@ -232,7 +232,7 @@ fn merge_current(target: &mut SampleTree, added: &SampleTree) {
     }
 }
 
-fn read_node(node: &SampleTree, query: &Query, depth: Option<u64>) -> SampleTree {
+pub(crate) fn read_node(node: &SampleTree, query: &Query, depth: Option<u64>) -> SampleTree {
     let samples = select_samples(&node.samples, query.start, query.end, query.count);
     if depth == Some(0) {
         return SampleTree::new(samples, Default::default());

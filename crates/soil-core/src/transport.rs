@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,6 +22,12 @@ pub enum TransportError {
     Frame(#[from] FrameError),
     #[error("connection closed in the middle of a frame")]
     UnexpectedEof,
+}
+
+#[async_trait]
+pub trait MessageConnection: Send {
+    async fn send(&mut self, message: &Message) -> Result<(), TransportError>;
+    async fn receive(&mut self) -> Result<Option<Message>, TransportError>;
 }
 
 pub struct BinaryTcpConnection {
@@ -80,6 +87,17 @@ impl BinaryTcpConnection {
 
     pub fn into_inner(self) -> TcpStream {
         self.stream
+    }
+}
+
+#[async_trait]
+impl MessageConnection for BinaryTcpConnection {
+    async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
+        BinaryTcpConnection::send(self, message).await
+    }
+
+    async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
+        BinaryTcpConnection::receive(self).await
     }
 }
 

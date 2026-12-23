@@ -46,6 +46,20 @@ python3 conformance/storage_python_reference.py \
 
 Use `--generate` instead of `--check` only for a deliberate vector update. Current-state replacement and untimed-sample ordering have additional focused Rust unit tests.
 
+## Live storage interoperability
+
+`storage_live_python.py` runs the same write/read/delete scenario over real loopback TCP connections in both directions. It compares returned samples while allowing implementation-specific empty-node preservation.
+
+```bash
+cargo build --bin soil-storage-node
+python3 conformance/storage_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node \
+  --mode all
+```
+
+The modes `rust-server` and `python-server` can also be run independently. CI executes both directions with the pinned Python reference.
+
 ## Planned extensions
 
 - Framing vectors with fragmentation and resynchronization
