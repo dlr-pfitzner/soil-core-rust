@@ -535,7 +535,6 @@ impl ReconnectingConnection {
         }
         self.inner.stop_requested.store(false, Ordering::Release);
         self.inner.connected.store(false, Ordering::Release);
-        self.inner.stop_tx.send_replace(false);
         let inner = self.inner.clone();
         let task = tokio::runtime::Handle::try_current()
             .expect("ReconnectingConnection must be started within a Tokio runtime")

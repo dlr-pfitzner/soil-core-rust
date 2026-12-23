@@ -50,7 +50,7 @@ The first vertical slice contains:
 - Python/Swift-compatible sample encoding, canonical segment names and escaped directory names, with bidirectional Python file exchange in unlimited and segmented modes
 - Linear batch merges and direct deletion without cloning subtrees
 - A binary TCP connection codec tested over loopback
-- Opt-in reconnecting connections with retry backoff, bounded/aging queues, generation-safe pending requests, explicit start/stop and per-generation `on_open` callbacks
+- Opt-in reconnecting connections with retry backoff, bounded/aging queues, generation-safe pending requests, explicit start/stop and per-generation `on_open` callbacks, including Python same-address restart interoperability
 - Async component traits with hosted and remote storage, request IDs, timeouts and split-response collection
 - Opt-in request pipelining with bounded in-flight requests, out-of-order response routing and independent timeouts
 - Size-aware response splitting with standard Data messages and per-chunk TCP backpressure

@@ -58,7 +58,14 @@ python3 conformance/storage_live_python.py \
   --mode all
 ```
 
-The modes `rust-server` and `python-server` can also be run independently. CI executes both directions with the pinned Python reference.
+The modes `rust-server` and `python-server` can also be run independently. CI executes both directions with the pinned Python reference. The additional `reconnect` mode keeps the Rust client process alive while the Python host and its active connection are restarted on the same port. Serialized and pipelined clients must both reconnect and return the persisted samples plus the new write; this also checks that an old disconnect does not complete the new read as empty.
+
+```bash
+python3 conformance/storage_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node \
+  --mode reconnect
+```
 
 ## Persistent file storage interoperability
 
@@ -103,7 +110,14 @@ python3 conformance/subscriptions_live_python.py \
   --mode all
 ```
 
-The modes `rust-server` and `python-server` can be run independently. CI executes both directions with the pinned Python reference.
+The modes `rust-server` and `python-server` can be run independently. CI executes both directions with the pinned Python reference. The `reconnect` mode restarts the Python observable host on the same port with fresh per-connection rules but shared underlying storage. The Rust `on_open` callback must register the inclusion again before a second update arrives; the final read also verifies that the original samples survived the restart.
+
+```bash
+python3 conformance/subscriptions_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-subscription-node \
+  --mode reconnect
+```
 
 ## Response and parser hardening
 
@@ -161,4 +175,3 @@ uv tool run ruff check conformance
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
 - Java and Swift runners
-- Reconnect lifecycle cases

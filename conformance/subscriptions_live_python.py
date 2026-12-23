@@ -274,12 +274,109 @@ async def python_server(binary):
         await storage.shutdown()
 
 
+async def start_subscription_reconnect_server(port, storage):
+    from soil.adapters import HostedObservableStorage
+    from soil.encoding.binary import BinaryEncoding
+    from soil.framing import SyncByteLengthFraming
+    from soil.interfaces.tcp import TcpSocketServer
+    from soil.storage import ObservingStorage
+
+    server = TcpSocketServer(host="127.0.0.1", port=port)
+    connections = []
+
+    async def handle(stream):
+        connection = await (
+            await stream.apply(SyncByteLengthFraming())
+        ).apply(BinaryEncoding())
+        observable = ObservingStorage(storage)
+        hosted = await HostedObservableStorage.create(observable, connection)
+        connections.append((stream, connection, hosted, observable))
+
+    server.onConnection(handle)
+    if not await server.start():
+        raise AssertionError("Python subscription reconnect server did not start")
+    return server, connections, await server.waitForPort()
+
+
+async def stop_subscription_reconnect_server(server, connections):
+    await server.stop()
+    for stream, connection, hosted, observable in connections:
+        await hosted.shutdown()
+        await observable.shutdown()
+        await connection.close()
+        await stream.close()
+
+
+async def python_subscription_reconnect_server(binary):
+    from soil.storage import InMemoryStorage
+
+    storage = InMemoryStorage()
+    server, connections, port = await start_subscription_reconnect_server(0, storage)
+    process = await asyncio.create_subprocess_exec(
+        str(binary),
+        "reconnect-client",
+        f"127.0.0.1:{port}",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        initial_line = await asyncio.wait_for(process.stdout.readline(), timeout=15)
+        if not initial_line:
+            error = await process.stderr.read()
+            raise AssertionError(f"Rust subscription reconnect client did not start: {error.decode()}")
+        initial = json.loads(initial_line)
+        expected_initial = {
+            "updates": [{"path": ["a", "x"], "values": [1]}],
+        }
+        if initial != expected_initial:
+            raise AssertionError(f"unexpected initial subscription result: {initial}")
+
+        await stop_subscription_reconnect_server(server, connections)
+        await asyncio.sleep(0.1)
+        server, connections, restarted_port = await start_subscription_reconnect_server(
+            port, storage
+        )
+        if restarted_port != port:
+            raise AssertionError("Python subscription reconnect server changed its port")
+
+        process.stdin.write(b"next\n")
+        await process.stdin.drain()
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=20)
+        if process.returncode != 0:
+            raise AssertionError(f"Rust subscription reconnect client failed: {stderr.decode()}")
+        lines = stdout.strip().splitlines()
+        if len(lines) != 1:
+            raise AssertionError(f"unexpected Rust subscription output: {stdout.decode()}")
+        result = json.loads(lines[0])
+        expected = {
+            "updates": [
+                {"path": ["a", "x"], "values": [1]},
+                {"path": ["a", "x"], "values": [2]},
+            ],
+            "stored": [2, 1],
+        }
+        if result != expected:
+            raise AssertionError(
+                f"subscription reconnect mismatch\nactual: {result}\nexpected: {expected}"
+            )
+        print("ok Python HostedObservableStorage / Rust ReconnectingConnection")
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+        await stop_subscription_reconnect_server(server, connections)
+        await storage.shutdown()
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--python-core", type=Path)
     parser.add_argument("--rust-binary", type=Path, required=True)
     parser.add_argument(
-        "--mode", choices=["all", "rust-server", "python-server"], default="all"
+        "--mode",
+        choices=["all", "rust-server", "python-server", "reconnect"],
+        default="all",
     )
     args = parser.parse_args()
     if args.python_core:
@@ -289,6 +386,8 @@ async def main():
         await rust_multi_server(args.rust_binary)
     if args.mode in ("all", "python-server"):
         await python_server(args.rust_binary)
+    if args.mode in ("all", "python-server", "reconnect"):
+        await python_subscription_reconnect_server(args.rust_binary)
 
 
 if __name__ == "__main__":

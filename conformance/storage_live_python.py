@@ -307,11 +307,95 @@ async def python_server(binary):
         await storage.shutdown()
 
 
+async def start_reconnect_server(port, storage):
+    from soil.adapters import HostedStorage
+    from soil.encoding.binary import BinaryEncoding
+    from soil.framing import SyncByteLengthFraming
+    from soil.interfaces.tcp import TcpSocketServer
+
+    server = TcpSocketServer(host="127.0.0.1", port=port)
+    connections = []
+
+    async def handle(stream):
+        connection = await (
+            await stream.apply(SyncByteLengthFraming())
+        ).apply(BinaryEncoding())
+        hosted = await HostedStorage.create(storage, connection, samplesPerMessage=64)
+        connections.append((stream, connection, hosted))
+
+    server.onConnection(handle)
+    if not await server.start():
+        raise AssertionError("Python reconnect server did not start")
+    return server, connections, await server.waitForPort()
+
+
+async def stop_reconnect_server(server, connections):
+    await server.stop()
+    for stream, connection, hosted in connections:
+        await hosted.shutdown()
+        await connection.close()
+        await stream.close()
+
+
+async def python_reconnect_server(binary, pipelined=False):
+    from soil.storage import InMemoryStorage
+
+    command = "reconnect-pipeline-client" if pipelined else "reconnect-client"
+    storage = InMemoryStorage()
+    server, connections, port = await start_reconnect_server(0, storage)
+    process = await asyncio.create_subprocess_exec(
+        str(binary),
+        command,
+        f"127.0.0.1:{port}",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        initial_line = await asyncio.wait_for(process.stdout.readline(), timeout=15)
+        if not initial_line:
+            error = await process.stderr.read()
+            raise AssertionError(f"Rust reconnect client did not start: {error.decode()}")
+        initial = json.loads(initial_line)
+        if initial != {"count": 1, "values": [1]}:
+            raise AssertionError(f"unexpected initial reconnect result: {initial}")
+
+        await stop_reconnect_server(server, connections)
+        await asyncio.sleep(0.1)
+        server, connections, restarted_port = await start_reconnect_server(port, storage)
+        if restarted_port != port:
+            raise AssertionError("Python reconnect server changed its port")
+
+        process.stdin.write(b"next\n")
+        await process.stdin.drain()
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=20)
+        if process.returncode != 0:
+            raise AssertionError(f"Rust reconnect client failed: {stderr.decode()}")
+        lines = stdout.strip().splitlines()
+        if len(lines) != 1:
+            raise AssertionError(f"unexpected Rust reconnect output: {stdout.decode()}")
+        result = json.loads(lines[0])
+        if result != {"count": 2, "values": [2, 1]}:
+            raise AssertionError(f"unexpected reconnected result: {result}")
+        suffix = " (pipelined requests)" if pipelined else ""
+        print(f"ok Python HostedStorage / Rust ReconnectingConnection{suffix}")
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
+        await stop_reconnect_server(server, connections)
+        await storage.shutdown()
+
+
 async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--python-core", type=Path)
     parser.add_argument("--rust-binary", type=Path, required=True)
-    parser.add_argument("--mode", choices=["all", "rust-server", "python-server"], default="all")
+    parser.add_argument(
+        "--mode",
+        choices=["all", "rust-server", "python-server", "reconnect"],
+        default="all",
+    )
     args = parser.parse_args()
     if args.python_core:
         sys.path.insert(0, str(args.python_core / "src"))
@@ -321,6 +405,9 @@ async def main():
         await rust_server(args.rust_binary, pipeline=True)
     if args.mode in ("all", "python-server"):
         await python_server(args.rust_binary)
+    if args.mode in ("all", "python-server", "reconnect"):
+        await python_reconnect_server(args.rust_binary)
+        await python_reconnect_server(args.rust_binary, pipelined=True)
 
 
 if __name__ == "__main__":
