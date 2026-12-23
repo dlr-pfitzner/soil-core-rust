@@ -81,9 +81,23 @@ A later full Criterion run used the same environment and 100 measured samples pe
 
 The matched pipelined read workload is approximately **2.05× faster** than the serialized default (about 51% lower elapsed time). `RemoteStorage::new` remains serialized, so existing users do not implicitly pay the pipelining coordination cost. These are single-environment Rust loopback results, not cross-language claims.
 
-## Cross-language matrix
+## Matched Rust/Python results
 
-The shared matrix will run the same named workloads against pinned Python, Java, Swift and Rust references:
+`conformance/benchmark_compare.py` now runs the same scenarios against both implementations. The recorded run used Rust 1.100.1 in release mode, Python core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Linux x86_64 on an Intel Xeon Platinum 8581C, 15 measured iterations and 3 warmup iterations. Both sides used loopback TCP with `TCP_NODELAY`, identical data and write chunks, and connection setup/teardown inside the measured region. At 6,000 samples, both response strategies produced two messages split into 5,957 + 43 samples.
+
+| Scenario | Python mean | Rust mean | Python/Rust mean factor | Rust p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 100 small devices, sequential write/read | 34.932 ms | 4.851 ms | 7.20× | 4.942 ms |
+| 6,000 samples, chunked write and read | 139.497 ms | 3.991 ms | 34.95× | 4.550 ms |
+| Mixed 48 small devices and 6,000 large samples | 151.391 ms | 6.599 ms | 22.94× | 9.801 ms |
+| 100 sequential reads after identical writes | 34.157 ms | 5.107 ms | 6.69× | 7.612 ms |
+| 100 pipelined reads after identical writes | 30.435 ms | 2.311 ms | 13.17× | 4.308 ms |
+
+The factor is Python elapsed time divided by Rust elapsed time; higher values mean less elapsed time for Rust in this specific scenario. These are preliminary local measurements, not a universal language ranking. Actor model, storage algorithms, response chunking, connection lifecycle and hardware all affect the result. The raw data can be regenerated with `--json-out`; CI runs only a correctness smoke test and has no performance-ratio threshold.
+
+## Remaining cross-language matrix
+
+The shared matrix will be extended to pinned Java and Swift references and additional workloads:
 
 - many independent small messages
 - one large nested tree
@@ -93,4 +107,4 @@ The shared matrix will run the same named workloads against pinned Python, Java,
 - TCP throughput and latency
 - subscriber fan-out and slow-receiver isolation
 
-Java and Swift runners and the shared result format are not implemented in this increment. No cross-language performance winner is claimed yet.
+Java and Swift runners are not implemented yet. No cross-language performance winner is claimed beyond the documented Rust/Python scenario results.

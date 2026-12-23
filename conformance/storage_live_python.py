@@ -221,16 +221,18 @@ def check_pipeline_result(actual):
 
 
 async def rust_server(binary, large=False, pipeline=False):
-    process = subprocess.Popen(
-        [str(binary), "serve", "127.0.0.1:0"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+    process = await asyncio.create_subprocess_exec(
+        str(binary),
+        "serve",
+        "127.0.0.1:0",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
     )
     try:
-        address = process.stdout.readline().strip()
+        address = (await process.stdout.readline()).decode().strip()
         if not address:
-            raise AssertionError(f"Rust server did not start: {process.stderr.read()}")
+            error = await process.stderr.read()
+            raise AssertionError(f"Rust server did not start: {error.decode()}")
         port = int(address.rsplit(":", 1)[1])
         if pipeline:
             result = await run_python_pipeline_client(port)
@@ -241,9 +243,10 @@ async def rust_server(binary, large=False, pipeline=False):
         else:
             result = await run_python_client(port)
             check_result(result)
-        process.wait(timeout=5)
+        await process.wait()
         if process.returncode != 0:
-            raise AssertionError(f"Rust server failed: {process.stderr.read()}")
+            error = await process.stderr.read()
+            raise AssertionError(f"Rust server failed: {error.decode()}")
         if pipeline:
             suffix = " (pipelined requests)"
         elif large:
@@ -252,9 +255,9 @@ async def rust_server(binary, large=False, pipeline=False):
             suffix = ""
         print(f"ok Rust HostedStorage / Python RemoteStorage{suffix}")
     finally:
-        if process.poll() is None:
+        if process.returncode is None:
             process.terminate()
-            process.wait(timeout=5)
+            await process.wait()
 
 
 async def python_server(binary):
