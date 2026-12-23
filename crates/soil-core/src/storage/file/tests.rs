@@ -371,6 +371,129 @@ fn segmented_reads_only_decode_overlapping_segments() {
 }
 
 #[test]
+fn covered_corrupt_segments_are_deleted_without_reading() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let directory = root.join("node");
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 0..6 {
+        accept_value(&storage, &path, index, 1_764_240_000.0 + index as f64).unwrap();
+    }
+    fs::write(directory.join("samples-1764240002.000.bin"), [0xff]).unwrap();
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    storage
+        .delete(&Query::new(path.clone()).with_count(Some(0)))
+        .unwrap();
+    assert!(directory.join("samples-1764240002.000.bin").exists());
+
+    let newest = storage
+        .read(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(1)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&newest), vec![5]);
+    let before = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(None, Some(time(1_764_240_001.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&before), vec![1, 0]);
+    let after = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(1_764_240_004.0)), None)
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&after), vec![5]);
+    assert!(storage.read(&Query::new(path.clone())).is_err());
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_range(Some(time(1_764_240_000.5)), Some(time(1_764_240_004.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(
+        file_names(&directory),
+        vec!["samples-1764240004.000.bin", "samples.bin"]
+    );
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(0), Value::Integer(5)]
+    );
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_range(None, Some(time(1_764_240_000.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    accept_value(&storage, &path, -1, 1_764_239_999.0).unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(-1), Value::Integer(5)]
+    );
+    assert_eq!(
+        file_names(&directory),
+        vec!["samples-1764240004.000.bin", "samples.bin"]
+    );
+}
+
+#[test]
+fn limited_delete_selects_across_segments_in_query_order() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    for index in 0..6 {
+        accept_value(&storage, &path, index, index as f64).unwrap();
+    }
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_range(Some(time(0.0)), None)
+                .with_depth(Some(0))
+                .with_count(Some(2)),
+        )
+        .unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![
+            Value::Integer(0),
+            Value::Integer(3),
+            Value::Integer(4),
+            Value::Integer(5),
+        ]
+    );
+
+    storage
+        .delete(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(2)),
+        )
+        .unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(0), Value::Integer(3)]
+    );
+    let reopened = FileStorage::with_maximum_file_size(&root, 30).unwrap();
+    assert_eq!(
+        values(&reopened, &path),
+        vec![Value::Integer(0), Value::Integer(3)]
+    );
+}
+
+#[test]
 fn appending_rolls_over_into_canonical_segments() {
     let temporary = TestDirectory::new();
     let root = temporary.storage_directory();
@@ -410,7 +533,7 @@ fn appending_rolls_over_into_canonical_segments() {
 }
 
 #[test]
-fn append_does_not_split_one_millisecond_and_allows_soft_limit_overflow() {
+fn one_millisecond_is_not_split_and_allows_soft_limit_overflow() {
     let temporary = TestDirectory::new();
     let root = temporary.storage_directory();
     let path = Path::from(["node"]);
@@ -428,6 +551,20 @@ fn append_does_not_split_one_millisecond_and_allows_soft_limit_overflow() {
     assert_eq!(file_names(&root.join("node")), vec!["samples.bin"]);
     assert!(fs::metadata(root.join("node/samples.bin")).unwrap().len() > 30);
     assert_eq!(values(&storage, &path).len(), 5);
+
+    accept_value(&storage, &path, -1, 1_764_240_000.000_05).unwrap();
+    assert_eq!(file_names(&root.join("node")), vec!["samples.bin"]);
+    assert_eq!(
+        values(&storage, &path),
+        vec![
+            Value::Integer(0),
+            Value::Integer(-1),
+            Value::Integer(1),
+            Value::Integer(2),
+            Value::Integer(3),
+            Value::Integer(4),
+        ]
+    );
 }
 
 #[test]
@@ -480,51 +617,48 @@ fn append_supports_negative_segment_names() {
 }
 
 #[test]
-fn segmented_backfill_and_over_limit_rewrites_remain_unsupported() {
+fn inserting_older_samples_splits_segments() {
     let temporary = TestDirectory::new();
     let root = temporary.storage_directory();
+    let directory = root.join("node");
     let path = Path::from(["node"]);
-    let storage = FileStorage::with_maximum_file_size(&root, 30).unwrap();
-    for index in 0..3 {
+    let storage = FileStorage::with_maximum_file_size(&root, 100).unwrap();
+    for index in (0..50).rev() {
         accept_value(&storage, &path, index, index as f64).unwrap();
     }
-    let directory = root.join("node");
-    let before = file_names(&directory)
-        .into_iter()
-        .map(|name| {
-            let data = fs::read(directory.join(&name)).unwrap();
-            (name, data)
-        })
-        .collect::<Vec<_>>();
-    assert!(matches!(
-        accept_value(&storage, &path, 99, 1.5),
-        Err(StorageError::Unsupported(_))
-    ));
-    for (name, data) in &before {
-        assert_eq!(
-            fs::read(directory.join(name)).unwrap().as_slice(),
-            data.as_slice()
-        );
-    }
-    assert!(matches!(
-        storage.delete(&Query::new(path.clone())),
-        Err(StorageError::Unsupported(_))
-    ));
-    for (name, data) in before {
-        assert_eq!(fs::read(directory.join(name)).unwrap(), data);
-    }
 
-    let single_root = temporary.storage_directory().join("single");
-    let single_path = Path::from(["single"]);
-    let single = FileStorage::with_maximum_file_size(&single_root, 20).unwrap();
-    accept_value(&single, &single_path, 1, 1.0).unwrap();
-    let sample_file = single_root.join("single/samples.bin");
-    let original = fs::read(&sample_file).unwrap();
-    assert!(matches!(
-        accept_value(&single, &single_path, 0, 0.5),
-        Err(StorageError::Unsupported(_))
-    ));
-    assert_eq!(fs::read(sample_file).unwrap(), original);
+    let names = file_names(&directory);
+    assert!(names.len() > 7, "{names:?}");
+    for name in &names {
+        assert!(fs::metadata(directory.join(name)).unwrap().len() <= 114);
+    }
+    let expected = (0..50).map(Value::Integer).collect::<Vec<_>>();
+    assert_eq!(values(&storage, &path), expected);
+    let reopened = FileStorage::with_maximum_file_size(&root, 100).unwrap();
+    assert_eq!(values(&reopened, &path), expected);
+}
+
+#[test]
+fn maximum_file_size_can_be_changed_across_reopen() {
+    let temporary = TestDirectory::new();
+    let root = temporary.storage_directory();
+    let directory = root.join("node");
+    let path = Path::from(["node"]);
+    let unlimited = FileStorage::new(&root);
+    for index in 0..50 {
+        accept_value(&unlimited, &path, index, index as f64).unwrap();
+    }
+    assert_eq!(file_names(&directory), vec!["samples.bin"]);
+
+    let limited = FileStorage::with_maximum_file_size(&root, 100).unwrap();
+    accept_value(&limited, &path, -1, -1.0).unwrap();
+    assert!(file_names(&directory).len() > 7);
+    let expected = std::iter::once(Value::Integer(-1))
+        .chain((0..50).map(Value::Integer))
+        .collect::<Vec<_>>();
+    assert_eq!(values(&limited, &path), expected);
+    let unlimited = FileStorage::new(&root);
+    assert_eq!(values(&unlimited, &path), expected);
 }
 
 #[test]
@@ -551,6 +685,8 @@ fn foreign_files_are_ignored_and_preserved() {
         .unwrap();
     let node = directory.join("a");
     fs::write(node.join(".DS_Store"), b"foreign").unwrap();
+    fs::write(node.join("samples-01.000.bin"), b"foreign").unwrap();
+    fs::write(node.join("samples--0.000.bin"), b"foreign").unwrap();
     fs::create_dir(node.join("Invalid")).unwrap();
     fs::create_dir(node.join("%61")).unwrap();
     let tree = storage
@@ -559,6 +695,8 @@ fn foreign_files_are_ignored_and_preserved() {
     assert!(tree.children.is_empty());
     storage.delete(&Query::new(path)).unwrap();
     assert!(node.join(".DS_Store").exists());
+    assert!(node.join("samples-01.000.bin").exists());
+    assert!(node.join("samples--0.000.bin").exists());
     assert!(node.join("Invalid").exists());
     assert!(node.join("%61").exists());
     assert!(!node.join("samples.bin").exists());

@@ -28,7 +28,7 @@ The crate mirrors the SOIL layers and keeps each component in its own file:
 
 - `data/`: values, paths, timestamps, samples and sample trees
 - `components/`: receiver, provider, storage and observable-storage interfaces
-- `storage/`: query model, in-memory storage and single-segment file storage
+- `storage/`: query model, in-memory storage and segmented file storage
 - `subscriptions/`: hierarchical inclusion, exclusion and rule-deletion trees
 - `adapters/`: hosted and remote storage and observable storage
 - `messaging/`: messages, connections and response splitting
@@ -43,11 +43,11 @@ The first vertical slice contains:
 - Binary message and value encodings with deterministic output
 - Validation for truncation, trailing data, counts, unknown types, timestamps and nesting
 - Deterministic response-state, parser/framing and response-splitting boundary tests
-- Bounded `cargo-fuzz` smoke targets for binary decoding, framing and persistent sample files in a separate fuzz workspace
+- Bounded `cargo-fuzz` smoke targets for binary decoding, framing and single/segmented persistent sample files in a separate fuzz workspace
 - Sync-byte framing with fragmentation and resynchronization
 - Synchronous history and current-state memory storage with range, depth and count queries
-- Single-segment `FileStorage` with sync/async traits, append, atomic backfill/delete rewrites and restart persistence
-- Python/Swift-compatible `samples.bin` encoding and escaped directory names, with bidirectional Python file exchange
+- `FileStorage` with sync/async traits, optional size-bounded segments, selective reads, append rollover, per-segment backfill/delete rewrites and restart persistence
+- Python/Swift-compatible sample encoding, canonical segment names and escaped directory names, with bidirectional Python file exchange in unlimited and segmented modes
 - Linear batch merges and direct deletion without cloning subtrees
 - A binary TCP connection codec tested over loopback
 - Async component traits with hosted and remote storage, request IDs, timeouts and split-response collection
@@ -58,12 +58,12 @@ The first vertical slice contains:
 - Hierarchical subscriptions with scoped exclusions, depth limits, rule clearing, trimmed updates without request IDs and per-connection isolation
 - Shared observable storage with independent client queues, echoes and slow-client disconnects instead of head-of-line blocking for other clients
 - Hosted and remote observable storage with response/update demultiplexing and live Python interoperability in both directions
-- 18 binary vectors checked in both directions, six storage operation sequences against memory and file backends, and eight subscription rule/reduction cases cross-checked with Python
-- Criterion benchmarks for small messages, large trees, framing, memory/file storage operations and end-to-end network workloads
+- 18 binary vectors checked in both directions, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
+- Criterion benchmarks for small messages, large trees, framing, memory/file storage operations, segmented selective reads and end-to-end network workloads
 - A matched Rust/Python benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
 - Ruff linting for the Python conformance tools
 
-This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, nodes, composition, reconnecting, additional transports, and segmented or custom persistent storage formats are still planned. The current `FileStorage` is limited to one unbounded `samples.bin` per node and exclusive directory access. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, nodes, composition, reconnecting, additional transports, and custom persistent storage formats are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
 Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStorage` for subscriptions. Each hosted connection gets its own rules and bounded update queue; a queue overflow closes that client rather than delaying or silently dropping updates for other clients. Subscription updates contain only new matching data, not an initial snapshot, and deletions are not published, matching the current SOIL specification. The remote observable adapter requires a `SplittableMessageConnection`; its default mode allows one in-flight read and its `pipelined` mode allows up to 64. See [the compatibility profile](docs/compatibility.md) for the remaining limits.
 

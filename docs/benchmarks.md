@@ -22,7 +22,7 @@ Criterion output is written under `target/criterion` and is not committed.
 | `binary` | 40 children with 25 nested samples each | Bulk encoding and decoding for one large device |
 | `framing` | 128 frames with 64, 1,024 or 65,535 bytes each | Small-frame overhead and large-buffer throughput |
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
-| `file_storage` | Batch append, single append, full query and backfill rewrite with 1,000 samples | File encoding, append and rewrite costs |
+| `file_storage` | Single-file and 256-byte segmented batch/single append, full/selective queries and backfill with 1,000 samples | File encoding, segment overhead, selective I/O and rewrite costs |
 | `network` | 100 small devices, sequential vs. pipelined reads, one 6,000-sample device and mixed traffic | End-to-end TCP latency, request pipelining, response splitting and mixed-load progress |
 
 Run only the storage or network benchmarks:
@@ -69,6 +69,26 @@ Environment: the same Rust 1.100.1, Linux x86_64, Intel Xeon Platinum 8581C and 
 | Backfill one sample and rewrite 1,000 samples | 2.5226 ms |
 
 Run with `cargo bench --bench file_storage -- --warm-up-time 1 --measurement-time 2 --sample-size 10`. Filesystem, hardware and Criterion settings significantly affect these values.
+
+### Segmented file-storage sanity check
+
+A later run used the same environment and Criterion version with one second of warmup, one second of measurement and ten samples per workload:
+
+```bash
+cargo bench -p soil-core --bench file_storage -- --warm-up-time 1 --measurement-time 1 --sample-size 10
+```
+
+The segmented cases use a 256-byte soft limit and timestamps one millisecond apart, producing many files to stress segment overhead. Temporary directory cleanup is returned outside the timed routine. These are preliminary local values, not robust performance claims or a recommended production limit.
+
+| Workload | Single file | Segmented, 256 bytes |
+| --- | ---: | ---: |
+| Batch append of 1,000 samples | 1.0887 ms | 26.938 ms |
+| Append one sample to 999 existing samples | 427.77 µs | 758.82 µs |
+| Query all 1,000 samples | 799.72 µs | 12.133 ms |
+| Query newest 100 samples | not separately measured | 2.3594 ms |
+| Backfill one sample | 1.3488 ms | 2.2642 ms |
+
+The selective segmented read takes about one fifth of the segmented full-read time in this layout, and backfill avoids rewriting all 1,000 samples. The same small-limit layout makes batch append and full reads substantially more expensive because of file creation, directory and per-file decoding overhead. Segmentation is therefore a workload-dependent trade-off, not a universal speedup; larger realistic limits and longer controlled runs remain performance-work items.
 
 ## Loopback network results
 

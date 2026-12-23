@@ -102,29 +102,32 @@ async def verify_queries(storage, reference):
             raise AssertionError(f"query {index} differs: {actual} != {expected}")
 
 
-async def python_write(directory):
+async def python_write(directory, maximum_file_size=None):
     from soil.storage.file import FileStorage
 
-    storage = FileStorage(directory, maximumFileSize=None)
+    storage = FileStorage(directory, maximumFileSize=maximum_file_size)
     await apply_operations(storage)
 
 
-async def verify_python(directory):
+async def verify_python(directory, maximum_file_size=None):
     from soil.storage import InMemoryStorage
     from soil.storage.file import FileStorage
 
     reference = InMemoryStorage()
     try:
         await apply_operations(reference)
-        storage = FileStorage(directory, maximumFileSize=None)
+        storage = FileStorage(directory, maximumFileSize=maximum_file_size)
         await verify_queries(storage, reference)
     finally:
         await reference.shutdown()
 
 
-def run_rust(rust_cli, command, directory):
+def run_rust(rust_cli, command, directory, maximum_file_size=None):
+    command_line = [str(rust_cli), command, str(directory)]
+    if maximum_file_size is not None:
+        command_line.append(str(maximum_file_size))
     result = subprocess.run(
-        [str(rust_cli), command, str(directory)],
+        command_line,
         check=False,
         capture_output=True,
         text=True,
@@ -135,6 +138,14 @@ def run_rust(rust_cli, command, directory):
             f"Rust {command} failed: {result.stderr}\n{result.stdout}"
         )
     print(result.stdout.strip())
+
+
+def file_names(directory):
+    return sorted(
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.is_file()
+    )
 
 
 async def main():
@@ -155,6 +166,24 @@ async def main():
         run_rust(args.rust_cli, "write", rust_directory)
         await verify_python(rust_directory)
         print("ok Rust FileStorage / Python FileStorage")
+
+        python_segmented = root / "python-segmented"
+        await python_write(python_segmented, maximum_file_size=60)
+        run_rust(args.rust_cli, "verify", python_segmented, maximum_file_size=60)
+        print("ok segmented Python FileStorage / Rust FileStorage")
+
+        rust_segmented = root / "rust-segmented"
+        run_rust(args.rust_cli, "write", rust_segmented, maximum_file_size=60)
+        await verify_python(rust_segmented, maximum_file_size=60)
+        print("ok segmented Rust FileStorage / Python FileStorage")
+
+        python_files = file_names(python_segmented)
+        rust_files = file_names(rust_segmented)
+        assert any(
+            Path(name).name.startswith("samples-") for name in python_files
+        ), python_files
+        assert rust_files == python_files, (rust_files, python_files)
+        print(f"ok identical segmented files: {len(python_files)} files")
 
 
 if __name__ == "__main__":

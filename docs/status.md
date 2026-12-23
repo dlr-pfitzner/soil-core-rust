@@ -9,8 +9,8 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Binary message and value encodings
 - Sync-byte framing and binary TCP
 - History and current-state memory storage with queries and deletion
-- Single-segment `FileStorage` with append, atomic rewrites, deletion and restart persistence
-- Python/Swift-compatible binary sample files and escaped directory names
+- `FileStorage` with unlimited or size-bounded canonical segments, selective reads, append rollover, segment-aware backfill/splitting/deletion and restart persistence
+- Python/Swift-compatible binary sample files, segment names and escaped directory names
 - Hosted and remote storage over TCP
 - Hierarchical subscriptions and observable storage with per-connection rules
 - Hosted and remote observable storage over TCP with response/update demultiplexing
@@ -26,9 +26,9 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 
 - **Replaceable layers:** the architecture supports them, but Binary/TCP is currently the only complete executable stack proof.
 - **Performance validation:** local Rust and matched Python results exist; broader workloads, hardware and Java/Swift comparisons are still missing.
-- **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and persistent sample files with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
-- **Interoperability:** Python is executable in CI, including bidirectional file-storage exchange and a hosted restart. Java and Swift runners are still open; the persistent binary layout has an exact Python/Swift vector but no executable Swift runner yet.
-- **Persistent storage:** `FileStorage` currently supports one unbounded `samples.bin` per node with the default escaped naming. Segmentation, text/custom formats, alternative naming, multi-process access and power-loss durability are not implemented. Canonical segment files are rejected explicitly rather than ignored.
+- **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and independent single-file/two-segment persistent directories with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
+- **Interoperability:** Python is executable in CI, including bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java and Swift runners are still open; the persistent binary layout has exact Python/Swift vectors but no executable Swift runner yet.
+- **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. The size limit is soft across one millisecond. Text/custom formats, alternative naming, multi-process access, multi-segment transactions and power-loss durability are not implemented. Required corrupt segments return errors; unaffected corrupt segments are not read.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots, deletion updates and reconnecting are not added automatically; the first two are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
 
 ## Not implemented yet
@@ -37,7 +37,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Nodes and composition
 - Reconnecting connections
 - Additional transports such as UDP and WebSocket
-- Segmented and custom persistent storage formats
+- Custom persistent storage formats and alternative directory naming
 - Java and Swift interoperability runners
 - Production hardening, deployment guidance and a stable compatibility release
 
@@ -45,4 +45,4 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 
 The implemented vertical path is suitable for experiments, conformance work and performance comparisons. It should not yet be treated as a complete or stable replacement for the Python, Java or Swift implementations.
 
-The next technical priorities are persistent-storage segmentation, broader cross-language performance evidence and additional encoding stacks.
+The next technical priorities are measured persistent-storage optimizations, broader cross-language performance evidence, Java/Swift runners and additional encoding stacks.

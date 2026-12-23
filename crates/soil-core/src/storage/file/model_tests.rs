@@ -37,15 +37,15 @@ impl Random {
 
 #[test]
 fn random_operations_match_memory_storage() {
-    for seed in [1, 40, 200] {
-        run_random_operations(seed);
+    for (seed, maximum_file_size) in [(1, Some(1)), (2, Some(40)), (3, Some(200)), (4, None)] {
+        run_random_operations(seed, maximum_file_size);
     }
 }
 
-fn run_random_operations(seed: u64) {
+fn run_random_operations(seed: u64, maximum_file_size: Option<u64>) {
     let temporary = TestDirectory::new();
     let directory = temporary.storage_directory();
-    let mut file = FileStorage::new(&directory);
+    let mut file = make_storage(&directory, maximum_file_size);
     let memory = MemoryStorage::new();
     let mut random = Random(seed);
     let paths = [
@@ -102,7 +102,7 @@ fn run_random_operations(seed: u64) {
                 memory.delete(&query).unwrap();
             }
             8 => {
-                file = FileStorage::new(&directory);
+                file = make_storage(&directory, maximum_file_size);
             }
             _ => {}
         }
@@ -118,13 +118,20 @@ fn run_random_operations(seed: u64) {
         );
     }
     drop(file);
-    let reopened = FileStorage::new(&directory);
+    let reopened = make_storage(&directory, maximum_file_size);
     let query = Query::new(Path::empty());
     assert_eq!(
         pruned(&reopened.read(&query).unwrap()),
         pruned(&memory.read(&query).unwrap()),
         "seed={seed} after final reopen"
     );
+}
+
+fn make_storage(directory: &std::path::Path, maximum_file_size: Option<u64>) -> FileStorage {
+    maximum_file_size.map_or_else(
+        || FileStorage::new(directory),
+        |maximum| FileStorage::with_maximum_file_size(directory, maximum).unwrap(),
+    )
 }
 
 fn accept(file: &FileStorage, memory: &MemoryStorage, tree: SampleTree, path: &Path) {

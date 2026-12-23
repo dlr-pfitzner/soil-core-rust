@@ -152,12 +152,20 @@ fn python_storage_vectors() {
         accept_case(case, &memory);
         verify_case(case, &memory);
 
-        let temporary = TestDirectory::new();
-        let directory = temporary.0.join("data");
-        let file = FileStorage::new(&directory);
-        accept_case(case, &file);
-        drop(file);
-        let reopened = FileStorage::new(&directory);
-        verify_case(case, &reopened);
+        for maximum_file_size in [None, Some(40)] {
+            let temporary = TestDirectory::new();
+            let directory = temporary.0.join("data");
+            let file = match maximum_file_size {
+                Some(maximum) => FileStorage::with_maximum_file_size(&directory, maximum).unwrap(),
+                None => FileStorage::new(&directory),
+            };
+            accept_case(case, &file);
+            drop(file);
+            let reopened = match maximum_file_size {
+                Some(maximum) => FileStorage::with_maximum_file_size(&directory, maximum).unwrap(),
+                None => FileStorage::new(&directory),
+            };
+            verify_case(case, &reopened);
+        }
     }
 }

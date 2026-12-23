@@ -59,6 +59,13 @@ impl SampleRange {
         }
         self.lower.is_none() || bounds.upper.is_none() || self.lower < bounds.upper
     }
+
+    pub(crate) fn covers(&self, bounds: SegmentBounds) -> bool {
+        if self.lower.is_some() && (bounds.lower.is_none() || self.lower >= bounds.lower) {
+            return false;
+        }
+        self.upper.is_none() || (bounds.upper.is_some() && self.upper >= bounds.upper)
+    }
 }
 
 pub(crate) fn segment_key(timestamp: Timestamp) -> i128 {
@@ -152,6 +159,14 @@ mod tests {
         ] {
             assert_eq!(segment_key(time(seconds)), expected, "{seconds}");
         }
+        assert_eq!(
+            segment_key(Timestamp::from_unix_micros(Timestamp::MIN_UNIX_MICROS)),
+            -62_135_596_800_000
+        );
+        assert_eq!(
+            segment_key(Timestamp::from_unix_micros(Timestamp::MAX_UNIX_MICROS)),
+            253_402_300_800_000
+        );
     }
 
     #[test]
@@ -191,5 +206,13 @@ mod tests {
         assert!(!range.overlaps(bounds(&segments, 0)));
         assert!(range.overlaps(bounds(&segments, 1)));
         assert!(range.overlaps(bounds(&segments, 2)));
+        assert!(!range.covers(bounds(&segments, 1)));
+        let covering = SampleRange::new(Some(time(0.5)), Some(time(2.0)));
+        assert!(!covering.covers(bounds(&segments, 0)));
+        assert!(covering.covers(bounds(&segments, 1)));
+        assert!(!covering.covers(bounds(&segments, 2)));
+        let all = SampleRange::new(None, None);
+        assert!(all.covers(bounds(&segments, 0)));
+        assert!(all.covers(bounds(&segments, 2)));
     }
 }

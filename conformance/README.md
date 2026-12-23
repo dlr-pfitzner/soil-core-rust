@@ -35,7 +35,7 @@ Review the resulting diff and update the Rust case constructor in `crates/soil-c
 
 ## Storage vectors
 
-`vectors/storage.json` contains six operation sequences generated with the pinned Python `InMemoryStorage`. They cover selection order, forward and reverse intervals, count limits, depth, empty structures, duplicate timestamps and deletion. `crates/soil-core/tests/storage_conformance.rs` independently constructs and evaluates the same operations against both `MemoryStorage` and a `FileStorage` that is reopened between writing and reading.
+`vectors/storage.json` contains six operation sequences generated with the pinned Python `InMemoryStorage`. They cover selection order, forward and reverse intervals, count limits, depth, empty structures, duplicate timestamps and deletion. `crates/soil-core/tests/storage_conformance.rs` independently constructs and evaluates the same operations against `MemoryStorage` and a `FileStorage` that is reopened between writing and reading, both with the compatible unlimited default and a 40-byte segment limit.
 
 ```bash
 python3 conformance/storage_python_reference.py \
@@ -62,7 +62,7 @@ The modes `rust-server` and `python-server` can also be run independently. CI ex
 
 ## Persistent file storage interoperability
 
-`file_storage_python.py` executes the same all-value-type scenario in both directions: Python `FileStorage` writes and Rust verifies, then Rust writes and Python verifies. Both sides apply identical appends, backfills, duplicate timestamps and deletions, reopen the directory and compare four queries against their independent `InMemoryStorage` reference. Special path components and the exact Python/Swift binary layout are included. Python uses `maximumFileSize=None`; this slice intentionally supports only one `samples.bin` per node. Canonical segment files are rejected explicitly, and comparison prunes implementation-specific empty nodes.
+`file_storage_python.py` executes the same all-value-type scenario in both directions: Python `FileStorage` writes and Rust verifies, then Rust writes and Python verifies. Both sides apply identical appends, backfills, duplicate timestamps and deletions, reopen the directory and compare four queries against their independent `InMemoryStorage` reference. Special path components and the exact Python/Swift binary layout are included. The script retains the original `maximumFileSize=None` exchange and adds a 60-byte segmented exchange in both directions. For the pinned scenario it also compares every relative file path between the Python and Rust directories; the current scenario produces nine identical files, including canonical segments. Comparison prunes implementation-specific empty nodes.
 
 `file_storage_live_python.py` starts a Rust `HostedStorage` with `FileStorage`, writes through a Python `RemoteStorage`, stops the process, starts a new process on the same directory and verifies reading and deletion through a new connection.
 
@@ -76,7 +76,7 @@ python3 conformance/file_storage_live_python.py \
   --rust-binary target/debug/soil-storage-node
 ```
 
-The file checks demonstrate controlled-restart persistence and Python interoperability, not power-loss durability or multi-process access. Segmented files, text/custom formats and alternative directory naming remain open.
+The file checks demonstrate controlled-restart persistence and Python interoperability, not power-loss durability, multi-segment transactions or multi-process access. Text/custom formats and alternative directory naming remain open.
 
 ## Subscription vectors
 
@@ -111,7 +111,7 @@ The modes `rust-server` and `python-server` can be run independently. CI execute
 
 `crates/soil-core/tests/parser_robustness.rs` covers arbitrary inputs without panics, strict message prefixes, overlong VarInt acceptance with canonical re-encoding, upper VarInt boundaries, impossible counts, excessive nesting, fragmentation, payload sync bytes, invalid lengths, incomplete frames and custom sync sequences. `data_message_splitter.rs` additionally checks sample-count/VarInt boundaries, variable-width values and empty trees.
 
-The separate `fuzz/` workspace contains `binary_decode`, `framing` and `file_storage` targets. The file-storage target writes arbitrary bytes to a temporary `samples.bin`, exercises read and accept through the public `FileStorage` API, and checks that unreadable input is not overwritten and that no additional files are created. CI installs `cargo-fuzz` 0.13.2 and runs each target for 10,000 iterations with seed 1 and a 4,096-byte input limit. Stable Rust is used with `--sanitizer none`; these are bounded smoke checks, not an ASAN campaign or exhaustive proof.
+The separate `fuzz/` workspace contains `binary_decode`, `framing` and `file_storage` targets. The file-storage target exercises arbitrary bytes in two independent temporary directories: one with `samples.bin` and one with `samples.bin` plus `samples-1700000000.000.bin`. It calls read and accept through the public `FileStorage` API, checks the per-segment corruption guarantees, verifies that unreadable input is not overwritten and asserts that no additional files are created. A corrupt newest segment must reject the append without changing either file; if only the older segment is corrupt, an append confined to the newest segment may succeed. CI installs `cargo-fuzz` 0.13.2 and runs each target for 10,000 iterations with seed 1 and a 4,096-byte input limit. Stable Rust is used with `--sanitizer none`; these are bounded smoke checks, not an ASAN campaign or exhaustive proof.
 
 ```bash
 cargo install cargo-fuzz --version 0.13.2 --locked
@@ -124,7 +124,7 @@ cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=409
 
 ## Matched Rust/Python benchmarks
 
-`crates/soil-core/benches/file_storage.rs` provides Criterion baselines for a 1,000-sample batch append, a single append, a full read and a backfill that rewrites 1,000 samples:
+`crates/soil-core/benches/file_storage.rs` provides Criterion baselines for a 1,000-sample batch append, a single append, a full read and a backfill. Additional 256-byte segmented cases use timestamps one millisecond apart and compare batch/single append, full reads, a selective newest-100 read and segment-aware backfill. Temporary directory cleanup is kept outside the timed routine. Preliminary results and the trade-offs are recorded in `docs/benchmarks.md`:
 
 ```bash
 cargo bench --bench file_storage

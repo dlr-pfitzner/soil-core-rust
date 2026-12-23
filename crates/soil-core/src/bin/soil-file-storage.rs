@@ -119,11 +119,24 @@ fn pruned(tree: &SampleTree) -> SampleTree {
     SampleTree::new(tree.samples.clone(), children)
 }
 
-fn write(directory: &FilePath) -> Result<(), Box<dyn std::error::Error>> {
-    let storage = FileStorage::new(directory);
+fn file_storage(
+    directory: &FilePath,
+    maximum_file_size: Option<u64>,
+) -> Result<FileStorage, StorageError> {
+    match maximum_file_size {
+        Some(maximum) => FileStorage::with_maximum_file_size(directory, maximum),
+        None => Ok(FileStorage::new(directory)),
+    }
+}
+
+fn write(
+    directory: &FilePath,
+    maximum_file_size: Option<u64>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let storage = file_storage(directory, maximum_file_size)?;
     apply_operations(&storage)?;
     drop(storage);
-    let reopened = FileStorage::new(directory);
+    let reopened = file_storage(directory, maximum_file_size)?;
     for query in queries() {
         reopened.read(&query)?;
     }
@@ -131,10 +144,13 @@ fn write(directory: &FilePath) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn verify(directory: &FilePath) -> Result<(), Box<dyn std::error::Error>> {
+fn verify(
+    directory: &FilePath,
+    maximum_file_size: Option<u64>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let reference = MemoryStorage::new();
     apply_operations(&reference)?;
-    let storage = FileStorage::new(directory);
+    let storage = file_storage(directory, maximum_file_size)?;
     for query in queries() {
         let actual = storage.read(&query)?;
         let expected = reference.read(&query)?;
@@ -150,9 +166,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
     let command = arguments.next().ok_or("missing command")?;
     let directory = arguments.next().ok_or("missing directory")?;
+    let maximum_file_size = arguments
+        .next()
+        .map(|value| value.parse::<u64>())
+        .transpose()?;
+    if arguments.next().is_some() {
+        return Err("usage: soil-file-storage write|verify <directory> [maximum-file-size]".into());
+    }
     match command.as_str() {
-        "write" => write(FilePath::new(&directory)),
-        "verify" => verify(FilePath::new(&directory)),
-        _ => Err("usage: soil-file-storage write|verify <directory>".into()),
+        "write" => write(FilePath::new(&directory), maximum_file_size),
+        "verify" => verify(FilePath::new(&directory), maximum_file_size),
+        _ => Err("usage: soil-file-storage write|verify <directory> [maximum-file-size]".into()),
     }
 }
