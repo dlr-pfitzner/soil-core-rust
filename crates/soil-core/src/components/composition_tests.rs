@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 
 use super::{
-    AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncRequester,
+    AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncRequester, AsyncStorage,
     AsyncSubscriber, ComponentError, ComponentRoles, CompositeComponent, ObservableStorage,
     ProviderNode, ReceiverNode, StorageNode,
 };
@@ -1254,4 +1254,205 @@ async fn remote_observable_storage_connects_all_composition_roles() {
         .expect("hosted storage did not stop")
         .unwrap()
         .unwrap();
+}
+
+struct BarrierComponent {
+    barrier: Arc<Barrier>,
+    tree: SampleTree,
+    calls: StdMutex<usize>,
+    receiver: StdMutex<Option<Arc<dyn AsyncReceiver>>>,
+}
+
+impl BarrierComponent {
+    fn new(barrier: Arc<Barrier>, tree: SampleTree) -> Self {
+        Self {
+            barrier,
+            tree,
+            calls: StdMutex::new(0),
+            receiver: StdMutex::new(None),
+        }
+    }
+
+    fn record_call(&self) {
+        *self.calls.lock().expect("barrier calls lock poisoned") += 1;
+    }
+
+    fn calls(&self) -> usize {
+        *self.calls.lock().expect("barrier calls lock poisoned")
+    }
+
+    fn receiver(&self) -> Option<Arc<dyn AsyncReceiver>> {
+        self.receiver
+            .lock()
+            .expect("barrier receiver lock poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl AsyncReceiver for BarrierComponent {
+    async fn accept(&self, _tree: SampleTree, _path: Path) -> Result<(), ComponentError> {
+        self.barrier.wait().await;
+        self.record_call();
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl AsyncProvider for BarrierComponent {
+    async fn read(&self, _query: Query) -> Result<SampleTree, ComponentError> {
+        self.barrier.wait().await;
+        self.record_call();
+        Ok(self.tree.clone())
+    }
+}
+
+#[async_trait]
+impl AsyncStorage for BarrierComponent {
+    async fn delete(&self, _query: Query) -> Result<(), ComponentError> {
+        self.barrier.wait().await;
+        self.record_call();
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl AsyncDistributor for BarrierComponent {
+    fn set_receiver(&self, receiver: Option<Arc<dyn AsyncReceiver>>) -> Result<(), ComponentError> {
+        *self
+            .receiver
+            .lock()
+            .expect("barrier receiver lock poisoned") = receiver;
+        Ok(())
+    }
+
+    fn receiver(&self) -> Option<Arc<dyn AsyncReceiver>> {
+        BarrierComponent::receiver(self)
+    }
+
+    async fn distribute(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
+        let Some(receiver) = self.receiver() else {
+            return Ok(());
+        };
+        receiver.accept(tree, path).await
+    }
+}
+
+#[async_trait]
+impl AsyncObservable for BarrierComponent {
+    async fn include(&self, _path: Path, _depth: Option<u64>) -> Result<(), ComponentError> {
+        self.barrier.wait().await;
+        self.record_call();
+        Ok(())
+    }
+
+    async fn exclude(&self, _path: Path, _depth: Option<u64>) -> Result<(), ComponentError> {
+        self.barrier.wait().await;
+        self.record_call();
+        Ok(())
+    }
+
+    async fn delete_rules(&self, _path: Path, _depth: Option<u64>) -> Result<(), ComponentError> {
+        self.barrier.wait().await;
+        self.record_call();
+        Ok(())
+    }
+
+    fn is_subscribed(&self, _path: &Path) -> bool {
+        false
+    }
+
+    fn reduce(&self, _tree: &SampleTree, _path: &Path) -> Option<SampleTree> {
+        None
+    }
+}
+
+fn barrier_roles(component: &Arc<BarrierComponent>) -> ComponentRoles {
+    ComponentRoles {
+        receiver: Some(component.clone()),
+        provider: Some(component.clone()),
+        storage: Some(component.clone()),
+        observable: Some(component.clone()),
+        ..ComponentRoles::new()
+    }
+}
+
+fn barrier_pair() -> (
+    CompositeComponent,
+    Arc<BarrierComponent>,
+    Arc<BarrierComponent>,
+) {
+    let composite = CompositeComponent::new();
+    let barrier = Arc::new(Barrier::new(2));
+    let a = Arc::new(BarrierComponent::new(barrier.clone(), int_tree(1)));
+    let b = Arc::new(BarrierComponent::new(barrier, int_tree(2)));
+    composite
+        .mount(Path::from(["root", "a"]), barrier_roles(&a), true)
+        .unwrap();
+    composite
+        .mount(Path::from(["root", "b"]), barrier_roles(&b), true)
+        .unwrap();
+    (composite, a, b)
+}
+
+#[tokio::test]
+async fn accept_fanout_polls_mounts_concurrently() {
+    let (composite, a, b) = barrier_pair();
+    let update = SampleTree::new(
+        Vec::new(),
+        BTreeMap::from([("a".to_owned(), int_tree(1)), ("b".to_owned(), int_tree(2))]),
+    );
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        composite.accept(update, Path::from(["root"])),
+    )
+    .await
+    .expect("accept fan-out was sequential")
+    .unwrap();
+    assert_eq!(a.calls(), 1);
+    assert_eq!(b.calls(), 1);
+}
+
+#[tokio::test]
+async fn read_fanout_polls_mounts_concurrently_and_merges_in_order() {
+    let (composite, a, b) = barrier_pair();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        composite.read(Query::new(Path::from(["root"]))),
+    )
+    .await
+    .expect("read fan-out was sequential")
+    .unwrap();
+    assert_eq!(number(&result, &["a"]), Some(1));
+    assert_eq!(number(&result, &["b"]), Some(2));
+    assert_eq!(a.calls(), 1);
+    assert_eq!(b.calls(), 1);
+}
+
+#[tokio::test]
+async fn delete_fanout_polls_mounts_concurrently() {
+    let (composite, a, b) = barrier_pair();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        composite.delete(Query::new(Path::from(["root"]))),
+    )
+    .await
+    .expect("delete fan-out was sequential")
+    .unwrap();
+    assert_eq!(a.calls(), 1);
+    assert_eq!(b.calls(), 1);
+}
+
+#[tokio::test]
+async fn rule_forwarding_polls_mounts_concurrently() {
+    let (composite, a, b) = barrier_pair();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        composite.include(Path::from(["root"]), None),
+    )
+    .await
+    .expect("rule forwarding was sequential")
+    .unwrap();
+    assert_eq!(a.calls(), 1);
+    assert_eq!(b.calls(), 1);
 }
