@@ -162,7 +162,7 @@ async fn large_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     let stream = TcpStream::connect(address).await?;
     let remote = RemoteStorage::new(
         Box::new(BinaryTcpConnection::new(stream)),
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         Duration::from_millis(50),
     );
     let path = Path::from(["interop-large"]);
