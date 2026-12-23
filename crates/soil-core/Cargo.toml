@@ -37,5 +37,9 @@ name = "file_storage_baseline"
 harness = false
 
 [[bench]]
+name = "file_storage_scaling"
+harness = false
+
+[[bench]]
 name = "network"
 harness = false
