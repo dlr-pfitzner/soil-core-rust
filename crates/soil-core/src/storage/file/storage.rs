@@ -11,7 +11,8 @@ use bytes::{Bytes, BytesMut};
 use super::format::BinarySampleFileFormat;
 use super::naming::{component_for_directory_name, directory_name};
 use super::segments::{
-    SAMPLE_FILE_NAME, SampleRange, bounds, segment_file_key, segments as list_segments,
+    SAMPLE_FILE_NAME, SampleRange, Segment, bounds, segment_file_key, segment_key,
+    segments as list_segments,
 };
 use crate::components::{
     AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, Provider, Receiver, Storage,
@@ -31,6 +32,7 @@ pub struct FileStorage {
 struct Inner {
     directory: PathBuf,
     format: BinarySampleFileFormat,
+    maximum_file_size: Option<u64>,
     state: Mutex<State>,
 }
 
@@ -39,19 +41,54 @@ struct State {
     append: BTreeMap<PathBuf, AppendState>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct AppendState {
+    segment: Segment,
     newest: Option<Timestamp>,
     file_exists: bool,
     file_size: u64,
 }
 
+impl AppendState {
+    fn new(segment: Segment) -> Self {
+        Self {
+            segment,
+            newest: None,
+            file_exists: false,
+            file_size: 0,
+        }
+    }
+}
+
 impl FileStorage {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
+        Self::with_optional_maximum_file_size(directory, None)
+    }
+
+    pub fn with_maximum_file_size(
+        directory: impl Into<PathBuf>,
+        maximum: u64,
+    ) -> Result<Self, StorageError> {
+        if maximum == 0 {
+            return Err(StorageError::InvalidData(
+                "maximum file size must be greater than zero".to_owned(),
+            ));
+        }
+        Ok(Self::with_optional_maximum_file_size(
+            directory,
+            Some(maximum),
+        ))
+    }
+
+    fn with_optional_maximum_file_size(
+        directory: impl Into<PathBuf>,
+        maximum_file_size: Option<u64>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 directory: directory.into(),
                 format: BinarySampleFileFormat::new(),
+                maximum_file_size,
                 state: Mutex::new(State::default()),
             }),
         }
@@ -66,20 +103,21 @@ impl FileStorage {
         let Inner {
             directory,
             format,
+            maximum_file_size,
             state,
         } = &*self.inner;
         let mut state = state.lock().map_err(|_| StorageError::Poisoned)?;
         let mut stamped = stamp_tree(tree, now);
         stamped.canonicalize();
         let directory = directory_for(directory, path)?;
-        ensure_supported_write_tree(&directory, &stamped)?;
-        write_tree(&directory, format, &mut state, &stamped)
+        write_tree(&directory, format, *maximum_file_size, &mut state, &stamped)
     }
 
     fn read_sync(&self, query: &Query) -> Result<SampleTree, StorageError> {
         let Inner {
             directory,
             format,
+            maximum_file_size: _,
             state,
         } = &*self.inner;
         let _state = state.lock().map_err(|_| StorageError::Poisoned)?;
@@ -91,13 +129,21 @@ impl FileStorage {
         let Inner {
             directory,
             format,
+            maximum_file_size,
             state,
         } = &*self.inner;
         let mut state = state.lock().map_err(|_| StorageError::Poisoned)?;
         let root = directory.clone();
         let directory = directory_for(&root, &query.path)?;
         ensure_supported_delete_tree(&directory, query.depth)?;
-        delete_tree(&directory, format, &mut state, query, query.depth)?;
+        delete_tree(
+            &directory,
+            format,
+            *maximum_file_size,
+            &mut state,
+            query,
+            query.depth,
+        )?;
         prune_empty_ancestors(&directory, &root)
     }
 }
@@ -163,34 +209,27 @@ fn directory_for(root: &FilePath, path: &Path) -> Result<PathBuf, StorageError> 
     Ok(directory)
 }
 
-fn ensure_supported_write_tree(
-    directory: &FilePath,
-    tree: &SampleTree,
-) -> Result<(), StorageError> {
-    ensure_no_segments(directory)?;
-    for (name, child) in &tree.children {
-        if child.samples.is_empty() && child.children.is_empty() {
-            continue;
-        }
-        ensure_supported_write_tree(&directory.join(directory_name(name)?), child)?;
-    }
-    Ok(())
-}
-
 fn write_tree(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
+    maximum_file_size: Option<u64>,
     state: &mut State,
     tree: &SampleTree,
 ) -> Result<(), StorageError> {
     if !tree.samples.is_empty() {
-        write_samples(directory, format, state, &tree.samples)?;
+        write_samples(directory, format, maximum_file_size, state, &tree.samples)?;
     }
     for (name, child) in &tree.children {
         if child.samples.is_empty() && child.children.is_empty() {
             continue;
         }
-        write_tree(&directory.join(directory_name(name)?), format, state, child)?;
+        write_tree(
+            &directory.join(directory_name(name)?),
+            format,
+            maximum_file_size,
+            state,
+            child,
+        )?;
     }
     Ok(())
 }
@@ -198,6 +237,7 @@ fn write_tree(
 fn write_samples(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
+    maximum_file_size: Option<u64>,
     state: &mut State,
     samples: &[Sample],
 ) -> Result<(), StorageError> {
@@ -205,7 +245,7 @@ fn write_samples(
         .iter()
         .map(|sample| format.roundtrip_sample(sample))
         .collect::<Result<Vec<_>, _>>()?;
-    let result = write_encoded_samples(directory, format, state, &encoded);
+    let result = write_encoded_samples(directory, format, maximum_file_size, state, &encoded);
     if result.is_err() {
         state.append.remove(directory);
     }
@@ -215,24 +255,20 @@ fn write_samples(
 fn write_encoded_samples(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
+    maximum_file_size: Option<u64>,
     state: &mut State,
     encoded: &[(Sample, Bytes)],
 ) -> Result<(), StorageError> {
     if encoded.is_empty() {
         return Ok(());
     }
-    let cached = state.append.get(directory).copied();
+    let segments = list_segments(directory)?;
+    let cached = state.append.get(directory).cloned();
     let (append, existing) = match cached {
-        Some(append) => (append, None),
-        None => {
-            let existing = read_samples(directory, format)?;
-            let (file_exists, file_size) = sample_file_status(directory)?;
-            let append = AppendState {
-                newest: existing.last().and_then(|sample| sample.timestamp),
-                file_exists,
-                file_size,
-            };
-            state.append.insert(directory.to_path_buf(), append);
+        Some(append) if append_cache_is_valid(&append, &segments) => (append, None),
+        _ => {
+            let (append, existing) = load_append_state(directory, format, &segments)?;
+            state.append.insert(directory.to_path_buf(), append.clone());
             (append, Some(existing))
         }
     };
@@ -247,7 +283,13 @@ fn write_encoded_samples(
             (_, None) => false,
         };
     if can_append {
-        return append_encoded(directory, state, append, encoded);
+        return append_encoded(directory, maximum_file_size, state, append, encoded);
+    }
+    if append.segment.key.is_some() {
+        return Err(StorageError::Unsupported(format!(
+            "backfill into segmented sample directory {} requires segment splitting",
+            directory.display()
+        )));
     }
 
     let existing = match existing {
@@ -262,47 +304,105 @@ fn write_encoded_samples(
     merged.canonicalize();
     added.canonicalize();
     merge_history(&mut merged, &added);
-    rewrite_samples(directory, format, state, &merged.samples)
+    rewrite_samples(directory, format, maximum_file_size, state, &merged.samples)
+}
+
+fn append_cache_is_valid(append: &AppendState, segments: &[Segment]) -> bool {
+    match segments.last() {
+        Some(segment) => {
+            append.file_exists
+                && segment.key == append.segment.key
+                && segment.path == append.segment.path
+        }
+        None => !append.file_exists && append.segment.key.is_none(),
+    }
+}
+
+fn load_append_state(
+    directory: &FilePath,
+    format: &BinarySampleFileFormat,
+    segments: &[Segment],
+) -> Result<(AppendState, Vec<Sample>), StorageError> {
+    let Some(segment) = segments.last().cloned() else {
+        return Ok((AppendState::new(Segment::new(directory, None)), Vec::new()));
+    };
+    let existing = read_segment(&segment.path, format)?.samples;
+    let (file_exists, file_size) = sample_file_status(&segment.path)?;
+    let append = AppendState {
+        segment,
+        newest: existing.last().and_then(|sample| sample.timestamp),
+        file_exists,
+        file_size,
+    };
+    Ok((append, existing))
 }
 
 fn append_encoded(
     directory: &FilePath,
+    maximum_file_size: Option<u64>,
     state: &mut State,
-    append: AppendState,
+    mut append: AppendState,
     encoded: &[(Sample, Bytes)],
 ) -> Result<(), StorageError> {
-    let mut data = BytesMut::new();
-    for (_, encoded) in encoded {
-        data.extend_from_slice(encoded);
+    let mut pending = BytesMut::new();
+    for (sample, data) in encoded {
+        let timestamp = sample.timestamp.ok_or_else(|| {
+            StorageError::InvalidData("cannot append a sample without a timestamp".to_owned())
+        })?;
+        let key = segment_key(timestamp);
+        let size = append.file_size.saturating_add(pending.len() as u64);
+        let rollover = maximum_file_size.is_some_and(|maximum| {
+            append.newest.is_some_and(|newest| {
+                size > 0
+                    && size.saturating_add(data.len() as u64) > maximum
+                    && key > segment_key(newest)
+            })
+        });
+        if rollover {
+            append_data(directory, &mut append, &pending)?;
+            pending.clear();
+            append = AppendState::new(Segment::new(directory, Some(key)));
+        }
+        pending.extend_from_slice(data);
+        append.newest = Some(timestamp);
     }
-    let path = directory.join(SAMPLE_FILE_NAME);
+    append_data(directory, &mut append, &pending)?;
+    state.append.insert(directory.to_path_buf(), append);
+    Ok(())
+}
+
+fn append_data(
+    directory: &FilePath,
+    append: &mut AppendState,
+    data: &[u8],
+) -> Result<(), StorageError> {
+    if data.is_empty() {
+        return Ok(());
+    }
     if append.file_exists {
-        let mut file = OpenOptions::new().append(true).open(path)?;
-        file.write_all(&data)?;
+        let mut file = OpenOptions::new().append(true).open(&append.segment.path)?;
+        file.write_all(data)?;
     } else {
-        atomic_write(&path, &data)?;
+        fs::create_dir_all(directory)?;
+        atomic_write(&append.segment.path, data)?;
+        append.file_exists = true;
     }
-    state.append.insert(
-        directory.to_path_buf(),
-        AppendState {
-            newest: encoded.last().and_then(|(sample, _)| sample.timestamp),
-            file_exists: true,
-            file_size: append.file_size + data.len() as u64,
-        },
-    );
+    append.file_size += data.len() as u64;
     Ok(())
 }
 
 fn rewrite_samples(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
+    maximum_file_size: Option<u64>,
     state: &mut State,
     samples: &[Sample],
 ) -> Result<(), StorageError> {
     let result = (|| {
-        let path = directory.join(SAMPLE_FILE_NAME);
+        ensure_no_segments(directory)?;
+        let segment = Segment::new(directory, None);
         if samples.is_empty() {
-            match fs::remove_file(&path) {
+            match fs::remove_file(&segment.path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
@@ -314,10 +414,17 @@ fn rewrite_samples(
         for sample in samples {
             data.extend_from_slice(&format.encode_sample(sample)?);
         }
-        atomic_write(&path, &data)?;
+        if maximum_file_size.is_some_and(|maximum| data.len() as u64 > maximum) {
+            return Err(StorageError::Unsupported(format!(
+                "rewriting {} would exceed the maximum file size; segment splitting is required",
+                segment.path.display()
+            )));
+        }
+        atomic_write(&segment.path, &data)?;
         state.append.insert(
             directory.to_path_buf(),
             AppendState {
+                segment,
                 newest: samples.last().and_then(|sample| sample.timestamp),
                 file_exists: true,
                 file_size: data.len() as u64,
@@ -331,8 +438,8 @@ fn rewrite_samples(
     result
 }
 
-fn sample_file_status(directory: &FilePath) -> Result<(bool, u64), StorageError> {
-    match fs::metadata(directory.join(SAMPLE_FILE_NAME)) {
+fn sample_file_status(path: &FilePath) -> Result<(bool, u64), StorageError> {
+    match fs::metadata(path) {
         Ok(metadata) => Ok((true, metadata.len())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((false, 0)),
         Err(error) => Err(error.into()),
@@ -459,6 +566,7 @@ fn ensure_supported_delete_tree(
     directory: &FilePath,
     depth: Option<u64>,
 ) -> Result<(), StorageError> {
+    ensure_no_segments(directory)?;
     let entries = directory_entries(directory)?;
     if depth == Some(0) {
         return Ok(());
@@ -495,6 +603,7 @@ fn directory_entries(directory: &FilePath) -> Result<Vec<DirEntry>, StorageError
 fn delete_tree(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
+    maximum_file_size: Option<u64>,
     state: &mut State,
     query: &Query,
     depth: Option<u64>,
@@ -504,14 +613,14 @@ fn delete_tree(
     let previous = node.samples.len();
     delete_node(&mut node, query, Some(0));
     if node.samples.len() != previous {
-        rewrite_samples(directory, format, state, &node.samples)?;
+        rewrite_samples(directory, format, maximum_file_size, state, &node.samples)?;
     }
     if depth == Some(0) {
         return Ok(());
     }
     let child_depth = depth.map(|depth| depth - 1);
     for (_, child) in child_directories(directory)? {
-        delete_tree(&child, format, state, query, child_depth)?;
+        delete_tree(&child, format, maximum_file_size, state, query, child_depth)?;
         remove_if_empty(&child)?;
     }
     Ok(())
