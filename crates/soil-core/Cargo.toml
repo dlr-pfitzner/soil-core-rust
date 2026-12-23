@@ -22,3 +22,7 @@ serde_json.workspace = true
 [[bench]]
 name = "codec"
 harness = false
+
+[[bench]]
+name = "storage"
+harness = false

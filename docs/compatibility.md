@@ -24,6 +24,7 @@ The normative references are the SOIL documentation files for the data model, co
 - Rejection of unknown types, truncation, trailing bytes, impossible counts and excessive nesting
 - Configurable nesting limit, defaulting to 256
 - Sync-byte framing with a configurable sync sequence and payload limit up to 65,535 bytes
+- History and current-state memory storage with interval, order, depth, count and deletion semantics checked against six Python operation sequences
 
 ## Limits and open compatibility work
 

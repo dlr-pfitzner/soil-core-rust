@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use thiserror::Error;
@@ -123,10 +124,8 @@ impl<const HISTORY: bool> Provider for SharedStorage<HISTORY> {
 impl<const HISTORY: bool> Storage for SharedStorage<HISTORY> {
     fn delete(&self, query: &Query) -> Result<(), StorageError> {
         let mut core = self.write_core()?;
-        if let Some(node) = core.root.existing_node(&query.path).cloned() {
-            let mut node = node;
-            delete_node(&mut node, query, query.depth);
-            *core.root.find_or_create_node_mut(&query.path) = node;
+        if let Some(node) = core.root.existing_node_mut(&query.path) {
+            delete_node(node, query, query.depth);
         }
         Ok(())
     }
@@ -139,9 +138,13 @@ struct StorageCore {
 
 impl StorageCore {
     fn accept(&mut self, tree: &SampleTree, path: &Path, now: Timestamp) {
-        let stamped = stamp_tree(tree, now);
+        let keep_history = self.keep_history;
+        let mut stamped = stamp_tree(tree, now);
+        if keep_history {
+            stamped.canonicalize();
+        }
         let target = self.root.find_or_create_node_mut(path);
-        if self.keep_history {
+        if keep_history {
             merge_history(target, &stamped);
         } else {
             merge_current(target, &stamped);
@@ -167,15 +170,47 @@ fn stamp_tree(tree: &SampleTree, now: Timestamp) -> SampleTree {
 }
 
 fn merge_history(target: &mut SampleTree, added: &SampleTree) {
-    for sample in &added.samples {
-        target.insert_sample(sample.clone());
-    }
-    target
-        .samples
-        .sort_by(|left, right| compare_timestamps(left.timestamp, right.timestamp));
+    merge_samples(&mut target.samples, &added.samples);
     for (name, child) in &added.children {
         merge_history(target.children.entry(name.clone()).or_default(), child);
     }
+}
+
+fn merge_samples(target: &mut Vec<Sample>, added: &[Sample]) {
+    if added.is_empty() {
+        return;
+    }
+    let can_append = target.last().is_none_or(|last| {
+        compare_timestamps(last.timestamp, added[0].timestamp) == Ordering::Less
+    });
+    if can_append {
+        target.extend_from_slice(added);
+        return;
+    }
+
+    let mut merged = Vec::with_capacity(target.len() + added.len());
+    let mut left = 0;
+    let mut right = 0;
+    while left < target.len() && right < added.len() {
+        match compare_timestamps(target[left].timestamp, added[right].timestamp) {
+            Ordering::Less => {
+                merged.push(target[left].clone());
+                left += 1;
+            }
+            Ordering::Greater => {
+                merged.push(added[right].clone());
+                right += 1;
+            }
+            Ordering::Equal => {
+                merged.push(added[right].clone());
+                left += 1;
+                right += 1;
+            }
+        }
+    }
+    merged.extend_from_slice(&target[left..]);
+    merged.extend_from_slice(&added[right..]);
+    *target = merged;
 }
 
 fn merge_current(target: &mut SampleTree, added: &SampleTree) {
@@ -213,10 +248,21 @@ fn read_node(node: &SampleTree, query: &Query, depth: Option<u64>) -> SampleTree
 
 fn delete_node(node: &mut SampleTree, query: &Query, depth: Option<u64>) {
     let selected = select_samples(&node.samples, query.start, query.end, query.count);
-    let timestamps: Vec<Option<Timestamp>> =
-        selected.iter().map(|sample| sample.timestamp).collect();
-    node.samples
-        .retain(|sample| !timestamps.contains(&sample.timestamp));
+    match selected.len() {
+        0 => {}
+        1 => {
+            let timestamp = selected[0].timestamp;
+            node.samples.retain(|sample| sample.timestamp != timestamp);
+        }
+        _ => {
+            let timestamps: HashSet<Option<Timestamp>> = selected
+                .into_iter()
+                .map(|sample| sample.timestamp)
+                .collect();
+            node.samples
+                .retain(|sample| !timestamps.contains(&sample.timestamp));
+        }
+    }
     if depth == Some(0) {
         return;
     }
@@ -280,7 +326,9 @@ fn in_interval(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{CurrentStateStorage, MemoryStorage, Provider, Query, Receiver, Storage};
+    use super::{
+        CurrentStateStorage, MemoryStorage, Provider, Query, Receiver, Storage, select_samples,
+    };
     use crate::{Path, Sample, SampleTree, Timestamp, Value};
 
     fn time(seconds: i64) -> Timestamp {
@@ -355,10 +403,46 @@ mod tests {
                 time(100),
             )
             .unwrap();
-        let result = storage.read(&Query::new(path)).unwrap();
+        let result = storage.read(&Query::new(path.clone())).unwrap();
         assert_eq!(result.samples.len(), 1);
         assert_eq!(result.samples[0].value, Value::Integer(3));
         assert_eq!(result.samples[0].timestamp, Some(time(100)));
+        storage
+            .accept_at(
+                &SampleTree::of_value(Value::Integer(4), Some(time(100))),
+                &path,
+                time(100),
+            )
+            .unwrap();
+        let result = storage.read(&Query::new(path)).unwrap();
+        assert_eq!(result.samples[0].value, Value::Integer(4));
+    }
+
+    #[test]
+    fn untimed_samples_are_end_of_time() {
+        let samples = vec![
+            Sample::new(Value::Integer(1), Some(time(1))),
+            Sample::new(Value::Integer(2), Some(time(2))),
+            Sample::new(Value::Integer(3), None),
+        ];
+        let all = select_samples(&samples, None, None, None);
+        assert_eq!(
+            all.iter()
+                .map(|sample| sample.value.clone())
+                .collect::<Vec<_>>(),
+            vec![Value::Integer(3), Value::Integer(2), Value::Integer(1)]
+        );
+        let ascending = select_samples(&samples, Some(time(0)), None, None);
+        assert_eq!(
+            ascending
+                .iter()
+                .map(|sample| sample.value.clone())
+                .collect::<Vec<_>>(),
+            vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)]
+        );
+        let bounded = select_samples(&samples, None, Some(time(2)), None);
+        assert_eq!(bounded.len(), 2);
+        assert!(bounded.iter().all(|sample| sample.timestamp.is_some()));
     }
 
     #[test]
