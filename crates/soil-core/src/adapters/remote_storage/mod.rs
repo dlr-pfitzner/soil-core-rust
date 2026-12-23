@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
 use crate::messaging::{MessageConnection, SplittableMessageConnection};
 use crate::storage::Query;
-use crate::{Path, SampleTree};
+use crate::{Message, Path, SampleTree};
 use pipelined::PipelinedStorage;
 use sequential::SequentialStorage;
 
@@ -70,6 +70,31 @@ impl RemoteStorage {
                 idle_timeout,
                 max_in_flight,
             )),
+        }
+    }
+
+    pub(crate) fn pipelined_with_updates(
+        connection: Box<dyn SplittableMessageConnection>,
+        request_timeout: Duration,
+        idle_timeout: Duration,
+        max_in_flight: usize,
+        updates: Arc<dyn AsyncReceiver>,
+    ) -> Self {
+        Self {
+            inner: Inner::Pipelined(PipelinedStorage::with_limits_and_updates(
+                connection,
+                request_timeout,
+                idle_timeout,
+                max_in_flight,
+                Some(updates),
+            )),
+        }
+    }
+
+    pub(crate) async fn send_message(&self, message: Message) -> Result<(), ComponentError> {
+        match &self.inner {
+            Inner::Sequential(storage) => storage.send(message).await,
+            Inner::Pipelined(storage) => storage.send(message).await,
         }
     }
 

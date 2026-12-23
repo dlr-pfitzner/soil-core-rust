@@ -8,7 +8,7 @@ use tokio::sync::{Mutex, Semaphore, oneshot};
 use super::receiver;
 use super::receiver::{PendingMap, PendingRequest};
 use crate::adapters::query::apply_query;
-use crate::components::ComponentError;
+use crate::components::{AsyncReceiver, ComponentError};
 use crate::messaging::{MessageSender, SplittableMessageConnection};
 use crate::storage::Query;
 use crate::{Message, MessageType, Path, SampleTree};
@@ -50,13 +50,34 @@ impl PipelinedStorage {
         idle_timeout: Duration,
         max_in_flight: usize,
     ) -> Self {
+        Self::with_limits_and_updates(
+            connection,
+            request_timeout,
+            idle_timeout,
+            max_in_flight,
+            None,
+        )
+    }
+
+    pub(super) fn with_limits_and_updates(
+        connection: Box<dyn SplittableMessageConnection>,
+        request_timeout: Duration,
+        idle_timeout: Duration,
+        max_in_flight: usize,
+        updates: Option<Arc<dyn AsyncReceiver>>,
+    ) -> Self {
         assert!(max_in_flight > 0, "max_in_flight must be greater than zero");
         let (sender, receiver) = connection.split();
         let pending = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let runtime = tokio::runtime::Handle::try_current()
             .expect("PipelinedStorage must be created within a Tokio runtime");
-        runtime.spawn(receiver::run(receiver, pending.clone(), closed.clone()));
+        runtime.spawn(receiver::run(
+            receiver,
+            pending.clone(),
+            closed.clone(),
+            updates,
+        ));
         Self {
             shared: Arc::new(Shared {
                 sender: Mutex::new(sender),
@@ -105,7 +126,7 @@ impl PipelinedStorage {
         self.send(message).await
     }
 
-    async fn send(&self, message: Message) -> Result<(), ComponentError> {
+    pub(super) async fn send(&self, message: Message) -> Result<(), ComponentError> {
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(ComponentError::Closed);
         }

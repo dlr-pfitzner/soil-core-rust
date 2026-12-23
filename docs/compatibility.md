@@ -25,6 +25,8 @@ The normative references are the SOIL documentation files for the data model, co
 - Configurable nesting limit, defaulting to 256
 - Sync-byte framing with a configurable sync sequence and payload limit up to 65,535 bytes
 - History and current-state memory storage with interval, order, depth, count and deletion semantics checked against six Python operation sequences
+- Hierarchical subscription inclusion, exclusion, depth limits, same-path replacement and rule clearing checked against eight Python rule/reduction cases
+- Per-connection subscription isolation, trimmed Data updates without request IDs, echoes, independent multi-client delivery and remote response/update demultiplexing checked over loopback TCP in both Python directions, including two Python subscribers sharing one Rust storage
 
 ## Limits and open compatibility work
 
@@ -34,8 +36,10 @@ The normative references are the SOIL documentation files for the data model, co
 - Hosted and remote storage support write, read and delete over binary TCP, including best-effort timeouts and split-response collection. Responses that exceed the configured frame payload limit are split into standard Data messages using their actual encoded size; every chunk carries the same request ID and the final total count. Sending awaits each chunk, so no unbounded outgoing queue is used.
 - Independent Data messages are not split automatically. Applications must chunk them to the transport limit. A response whose path or single sample cannot fit even alone is rejected instead of introducing a proprietary fragmentation format.
 - `RemoteStorage::new` retains serialized request handling. `RemoteStorage::pipelined` and `pipelined_with_limits` opt into direct sends with a dedicated receiver, out-of-order response demultiplexing and a bounded number of in-flight requests (64 by default). Pending requests own their permits until completion, failure or timeout, including when callers are cancelled. Pipelined mode requires `SplittableMessageConnection`; existing serialized connections do not.
-- Hosted storage still processes incoming messages sequentially. Subscriptions, reconnecting and further capability limits are not complete yet.
-- Java and Swift interoperability runners are planned. The current executable cross-language check uses the pinned Python reference.
+- Hosted storage still processes incoming messages sequentially. `HostedObservableStorage` also handles each connection's incoming messages sequentially, but uses an independent bounded writer queue so one slow client does not block other clients. The default queue size is 64; overflow closes the affected client instead of silently losing updates. `RemoteObservableStorage` awaits its local update receiver on that connection.
+- Subscriptions do not send an initial snapshot and do not publish deletions, matching the current SOIL documentation. Clients must explicitly read current or historic data. Independent update Data messages are not split automatically and must fit the transport frame limit.
+- `RemoteObservableStorage::new` uses a dedicated split receiver with one in-flight read; `pipelined` and `pipelined_with_limits` enable bounded concurrent reads. Both require `SplittableMessageConnection`. Existing `RemoteStorage` behavior is unchanged and does not expose subscriptions.
+- Reconnecting and further capability limits are not complete yet. Java and Swift interoperability runners are planned. The current executable cross-language check uses the pinned Python reference.
 - Criterion provides the Rust baseline, and `conformance/benchmark_compare.py` provides matched Rust/Python measurements. Java and Swift benchmark runners are still planned.
 
 Every stable release must revisit this document and either implement or explicitly document each limit.

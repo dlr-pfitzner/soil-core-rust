@@ -1,0 +1,944 @@
+{
+  "format": "soil-subscription-vectors/1",
+  "specification_commit": "81da5b845f754fe65ecea184920d5e6de50c5f12",
+  "python_reference_commit": "3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d",
+  "cases": [
+    {
+      "name": "depth_boundaries",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": 1
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "outside"
+          ],
+          "expected": false
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "scoped_exclusion",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "exclude",
+          "path": [
+            "a",
+            "b"
+          ],
+          "depth": null
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "a",
+            "x"
+          ],
+          "expected": true
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "depth_override",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": 2
+        },
+        {
+          "kind": "exclude",
+          "path": [
+            "a"
+          ],
+          "depth": 1
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c",
+            "d"
+          ],
+          "expected": false
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [],
+            "children": {
+              "b": {
+                "samples": [],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "lower_rule_overrides_parent",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "exclude",
+          "path": [
+            "a",
+            "b"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "include",
+          "path": [
+            "a",
+            "b"
+          ],
+          "depth": 0
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "a",
+            "x"
+          ],
+          "expected": true
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "same_path_replacement",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "exclude",
+          "path": [
+            "a"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": 2
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": true
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "clear_exact_path_keeps_children",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "include",
+          "path": [
+            "a",
+            "b"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "exclude",
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "depth": 0
+        },
+        {
+          "kind": "clear",
+          "path": [
+            "a"
+          ],
+          "depth": 0
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a"
+          ],
+          "expected": false
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": false
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "clear_whole_subtree",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [],
+          "depth": null
+        },
+        {
+          "kind": "include",
+          "path": [
+            "a",
+            "b"
+          ],
+          "depth": null
+        },
+        {
+          "kind": "clear",
+          "path": [
+            "a"
+          ],
+          "depth": null
+        }
+      ],
+      "queries": [
+        {
+          "path": [],
+          "expected": true
+        },
+        {
+          "path": [
+            "a"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "other"
+          ],
+          "expected": true
+        }
+      ],
+      "reductions": [
+        {
+          "path": [],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "b": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {
+                  "c": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": null
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              },
+              "x": {
+                "samples": [
+                  {
+                    "value": 4,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reduce_uses_update_base",
+      "rules": [
+        {
+          "kind": "include",
+          "path": [
+            "a"
+          ],
+          "depth": 1
+        }
+      ],
+      "queries": [
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "expected": true
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "expected": false
+        }
+      ],
+      "reductions": [
+        {
+          "path": [
+            "a",
+            "b"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {
+              "c": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": null
+                  }
+                ],
+                "children": {}
+              }
+            }
+          },
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "path": [
+            "a",
+            "b",
+            "c"
+          ],
+          "tree": {
+            "samples": [
+              {
+                "value": 1,
+                "time": null
+              }
+            ],
+            "children": {}
+          },
+          "expected": null
+        }
+      ]
+    }
+  ]
+}

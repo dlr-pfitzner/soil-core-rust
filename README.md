@@ -27,9 +27,10 @@ Layers are described by traits and composed generically. Dynamic dispatch is int
 The crate mirrors the SOIL layers and keeps each component in its own file:
 
 - `data/`: values, paths, timestamps, samples and sample trees
-- `components/`: receiver, provider and storage interfaces
+- `components/`: receiver, provider, storage and observable-storage interfaces
 - `storage/`: query model and in-memory storage implementations
-- `adapters/`: hosted and remote storage
+- `subscriptions/`: hierarchical inclusion, exclusion and rule-deletion trees
+- `adapters/`: hosted and remote storage and observable storage
 - `messaging/`: messages, connections and response splitting
 - `encoding/`, `framing/`, `transport/`: replaceable wire layers
 
@@ -50,12 +51,17 @@ The first vertical slice contains:
 - Size-aware response splitting with standard Data messages and per-chunk TCP backpressure
 - `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
-- 18 binary vectors checked in both directions and six storage operation sequences cross-checked with Python
+- Hierarchical subscriptions with scoped exclusions, depth limits, rule clearing, trimmed updates without request IDs and per-connection isolation
+- Shared observable storage with independent client queues, echoes and slow-client disconnects instead of head-of-line blocking for other clients
+- Hosted and remote observable storage with response/update demultiplexing and live Python interoperability in both directions
+- 18 binary vectors checked in both directions, six storage operation sequences and eight subscription rule/reduction cases cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, storage operations and end-to-end network workloads
 - A matched Rust/Python benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
 - Ruff linting for the Python conformance tools
 
-This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, nodes, composition, reconnecting, additional transports and persistent storage are still planned. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, nodes, composition, reconnecting, additional transports and persistent storage are still planned. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+
+Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStorage` for subscriptions. Each hosted connection gets its own rules and bounded update queue; a queue overflow closes that client rather than delaying or silently dropping updates for other clients. Subscription updates contain only new matching data, not an initial snapshot, and deletions are not published, matching the current SOIL specification. The remote observable adapter requires a `SplittableMessageConnection`; its default mode allows one in-flight read and its `pipelined` mode allows up to 64. See [the compatibility profile](docs/compatibility.md) for the remaining limits.
 
 ## Build and test
 
@@ -74,6 +80,11 @@ python3 conformance/python_reference.py \
   --python-core /path/to/soil-core-python \
   --vectors conformance/vectors/binary.json \
   --rust-cli target/debug/soil-codec
+cargo build --bin soil-subscription-node
+python3 conformance/subscriptions_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-subscription-node \
+  --mode all
 ```
 
 See [the implementation status](docs/status.md), [the compatibility profile](docs/compatibility.md), [the conformance suite](conformance/README.md) and [the benchmark plan](docs/benchmarks.md) for scope, reference commits and commands.

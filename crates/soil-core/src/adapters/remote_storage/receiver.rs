@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, oneshot};
 use tokio::time::Instant;
 
-use crate::components::ComponentError;
+use crate::components::{AsyncReceiver, ComponentError};
 use crate::messaging::MessageReceiver;
 use crate::storage::{Query, read_node};
 use crate::{Message, MessageType, SampleTree};
@@ -93,10 +93,17 @@ pub(super) async fn run(
     mut receiver: Box<dyn MessageReceiver>,
     pending: PendingMap,
     closed: Arc<AtomicBool>,
+    updates: Option<Arc<dyn AsyncReceiver>>,
 ) {
     loop {
         match receiver.receive().await {
-            Ok(Some(message)) => route(message, &pending).await,
+            Ok(Some(message)) => {
+                if let Err(error) = route(message, &pending, updates.as_ref()).await {
+                    closed.store(true, Ordering::Release);
+                    fail_all(&pending, error.to_string()).await;
+                    return;
+                }
+            }
             Ok(None) => {
                 closed.store(true, Ordering::Release);
                 finish_all(&pending).await;
@@ -139,16 +146,23 @@ pub(super) async fn expire(pending: PendingMap, id: i64) {
     }
 }
 
-async fn route(message: Message, pending: &PendingMap) {
+async fn route(
+    message: Message,
+    pending: &PendingMap,
+    updates: Option<&Arc<dyn AsyncReceiver>>,
+) -> Result<(), ComponentError> {
     if message.message_type != MessageType::Data {
-        return;
+        return Ok(());
     }
     let Some(id) = message.id else {
-        return;
+        if let Some(updates) = updates {
+            updates.accept(message.data, message.path).await?;
+        }
+        return Ok(());
     };
     let request = pending.lock().await.get(&id).cloned();
     let Some(request) = request else {
-        return;
+        return Ok(());
     };
     let complete = request.lock().await.accept(message);
     if complete {
@@ -157,6 +171,7 @@ async fn route(message: Message, pending: &PendingMap) {
             request.lock().await.finish();
         }
     }
+    Ok(())
 }
 
 async fn finish_all(pending: &PendingMap) {

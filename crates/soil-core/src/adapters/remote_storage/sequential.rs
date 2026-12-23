@@ -36,10 +36,14 @@ impl SequentialStorage {
         }
     }
 
-    pub(super) async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
-        let message = Message::data(path, tree);
+    pub(super) async fn send(&self, message: Message) -> Result<(), ComponentError> {
         self.inner.lock().await.connection.send(&message).await?;
         Ok(())
+    }
+
+    pub(super) async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
+        let message = Message::data(path, tree);
+        self.send(message).await
     }
 
     pub(super) async fn read(&self, query: Query) -> Result<SampleTree, ComponentError> {
