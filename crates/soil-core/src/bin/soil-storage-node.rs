@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use soil_core::adapters::{HostedStorage, RemoteStorage};
-use soil_core::storage::{MemoryStorage, Query};
+use soil_core::components::AsyncStorage;
+use soil_core::storage::{FileStorage, MemoryStorage, Query};
 use soil_core::transport::BinaryTcpConnection;
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
@@ -81,10 +82,23 @@ fn large_summary(tree: &SampleTree) -> JsonValue {
 }
 
 async fn serve(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_storage(address, Arc::new(MemoryStorage::new())).await
+}
+
+async fn serve_persistent(
+    address: &str,
+    directory: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_storage(address, Arc::new(FileStorage::new(directory))).await
+}
+
+async fn serve_with_storage(
+    address: &str,
+    storage: Arc<dyn AsyncStorage>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(address).await?;
     println!("{}", listener.local_addr()?);
     let (stream, _) = listener.accept().await?;
-    let storage = Arc::new(MemoryStorage::new());
     let mut hosted = HostedStorage::new(storage, Box::new(BinaryTcpConnection::new(stream)));
     hosted.run().await?;
     Ok(())
@@ -201,11 +215,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = arguments.next().ok_or("missing address")?;
     match command.as_str() {
         "serve" => serve(&address).await,
+        "serve-persistent" => {
+            let directory = arguments.next().ok_or("missing directory")?;
+            serve_persistent(&address, &directory).await
+        }
         "client" => client(&address).await,
         "large-client" => large_client(&address).await,
         "pipeline-client" => pipeline_client(&address).await,
         _ => Err(
-            "usage: soil-storage-node serve|client|large-client|pipeline-client <address>".into(),
+            "usage: soil-storage-node serve|serve-persistent|client|large-client|pipeline-client <address> [directory]"
+                .into(),
         ),
     }
 }

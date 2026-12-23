@@ -1,13 +1,16 @@
 mod error;
+mod file;
 mod memory;
+mod node;
 mod query;
 
 pub use error::StorageError;
+pub use file::FileStorage;
 pub use memory::{CurrentStateStorage, MemoryStorage, SharedStorage};
 pub use query::Query;
+
+pub(crate) use node::read_node;
 
 pub use crate::components::{
     AsyncProvider, AsyncReceiver, AsyncStorage, Provider, Receiver, Storage,
 };
-
-pub(crate) use memory::read_node;

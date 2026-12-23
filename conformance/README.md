@@ -35,7 +35,7 @@ Review the resulting diff and update the Rust case constructor in `crates/soil-c
 
 ## Storage vectors
 
-`vectors/storage.json` contains six operation sequences generated with the pinned Python `InMemoryStorage`. They cover selection order, forward and reverse intervals, count limits, depth, empty structures, duplicate timestamps and deletion. `crates/soil-core/tests/storage_conformance.rs` independently constructs and evaluates the same operations in Rust.
+`vectors/storage.json` contains six operation sequences generated with the pinned Python `InMemoryStorage`. They cover selection order, forward and reverse intervals, count limits, depth, empty structures, duplicate timestamps and deletion. `crates/soil-core/tests/storage_conformance.rs` independently constructs and evaluates the same operations against both `MemoryStorage` and a `FileStorage` that is reopened between writing and reading.
 
 ```bash
 python3 conformance/storage_python_reference.py \
@@ -59,6 +59,24 @@ python3 conformance/storage_live_python.py \
 ```
 
 The modes `rust-server` and `python-server` can also be run independently. CI executes both directions with the pinned Python reference.
+
+## Persistent file storage interoperability
+
+`file_storage_python.py` executes the same all-value-type scenario in both directions: Python `FileStorage` writes and Rust verifies, then Rust writes and Python verifies. Both sides apply identical appends, backfills, duplicate timestamps and deletions, reopen the directory and compare four queries against their independent `InMemoryStorage` reference. Special path components and the exact Python/Swift binary layout are included. Python uses `maximumFileSize=None`; this slice intentionally supports only one `samples.bin` per node. Canonical segment files are rejected explicitly, and comparison prunes implementation-specific empty nodes.
+
+`file_storage_live_python.py` starts a Rust `HostedStorage` with `FileStorage`, writes through a Python `RemoteStorage`, stops the process, starts a new process on the same directory and verifies reading and deletion through a new connection.
+
+```bash
+cargo build --bin soil-file-storage --bin soil-storage-node
+python3 conformance/file_storage_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-cli target/debug/soil-file-storage
+python3 conformance/file_storage_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node
+```
+
+The file checks demonstrate controlled-restart persistence and Python interoperability, not power-loss durability or multi-process access. Segmented files, text/custom formats and alternative directory naming remain open.
 
 ## Subscription vectors
 
@@ -104,6 +122,12 @@ cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
 
 ## Matched Rust/Python benchmarks
+
+`crates/soil-core/benches/file_storage.rs` provides Criterion baselines for a 1,000-sample batch append, a single append, a full read and a backfill that rewrites 1,000 samples:
+
+```bash
+cargo bench --bench file_storage
+```
 
 `benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core. Both sides use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. The Python host uses 5,957 samples per response message, calculated from the binary wire size and newest-first query order at the default workload. At 6,000 samples both implementations therefore split the response into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test keeps this boundary synchronized with the runner. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
 

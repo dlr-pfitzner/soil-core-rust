@@ -1,0 +1,367 @@
+use std::fs;
+
+use bytes::Bytes;
+
+use super::FileStorage;
+use super::test_support::{TestDirectory, example_tree, pruned, time, values};
+use crate::components::{Provider, Storage};
+use crate::storage::{MemoryStorage, Query, StorageError};
+use crate::{Path, SampleTree, Value};
+
+#[test]
+fn all_value_types_and_special_paths_survive_reopen() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let components = [
+        "",
+        ".",
+        "..",
+        "samples.bin",
+        "samples.txt",
+        "a/b",
+        "a\\b",
+        "A",
+        "a",
+        "^a",
+        "%",
+        "%61",
+        "Grüße 🌱",
+        "with space",
+    ];
+    let all_values = [
+        Value::Null,
+        Value::Integer(-5),
+        Value::Double(1.5),
+        Value::String("two\nlines 🌱".to_owned()),
+        Value::Data(Bytes::from_static(&[0, 255])),
+        Value::Path(Path::from(["a", "b"])),
+        Value::List(vec![Value::Integer(1), Value::from("x")]),
+        Value::map([("b", Value::Integer(2)), ("a", Value::List(Vec::new()))]),
+    ];
+    let storage = FileStorage::new(&directory);
+    for (index, component) in components.into_iter().enumerate() {
+        storage
+            .accept_at(
+                &SampleTree::of_value(
+                    all_values[index % all_values.len()].clone(),
+                    Some(time(1000.0 + index as f64)),
+                ),
+                &Path::new(["root", component]),
+                time(2000.0),
+            )
+            .unwrap();
+    }
+    drop(storage);
+
+    let reopened = FileStorage::new(&directory);
+    let tree = reopened
+        .read(&Query::new(Path::from(["root"])).with_depth(Some(1)))
+        .unwrap();
+    assert_eq!(tree.children.len(), components.len());
+    for (index, component) in components.into_iter().enumerate() {
+        let child = &tree.children[component];
+        assert_eq!(child.samples.len(), 1, "{component}");
+        assert_eq!(
+            child.samples[0].value,
+            all_values[index % all_values.len()],
+            "{component}"
+        );
+    }
+
+    reopened.delete(&Query::new(Path::from(["root"]))).unwrap();
+    assert!(!directory.join("root").exists());
+}
+
+#[test]
+fn newer_samples_append_and_backfill_rewrites() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let path = Path::from(["a"]);
+    let file = directory.join("a").join("samples.bin");
+    let storage = FileStorage::new(&directory);
+    storage
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(1), Some(time(1.0))),
+            &path,
+            time(10.0),
+        )
+        .unwrap();
+    let initial = fs::read(&file).unwrap();
+    storage
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(2), Some(time(2.0))),
+            &path,
+            time(10.0),
+        )
+        .unwrap();
+    storage
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(3), Some(time(2.0))),
+            &path,
+            time(10.0),
+        )
+        .unwrap();
+    let appended = fs::read(&file).unwrap();
+    assert!(appended.starts_with(&initial));
+    assert!(appended.len() > initial.len());
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(1), Value::Integer(3)]
+    );
+    drop(storage);
+
+    let reopened = FileStorage::new(&directory);
+    reopened
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(4), Some(time(3.0))),
+            &path,
+            time(10.0),
+        )
+        .unwrap();
+    let reopened_append = fs::read(&file).unwrap();
+    assert!(reopened_append.starts_with(&appended));
+    reopened
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(0), Some(time(0.0))),
+            &path,
+            time(10.0),
+        )
+        .unwrap();
+    let rewritten = fs::read(&file).unwrap();
+    assert!(!rewritten.starts_with(&reopened_append));
+    assert_eq!(
+        values(&reopened, &path),
+        vec![
+            Value::Integer(0),
+            Value::Integer(1),
+            Value::Integer(3),
+            Value::Integer(4),
+        ]
+    );
+    assert_eq!(
+        fs::read_dir(file.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        vec!["samples.bin"]
+    );
+}
+
+#[test]
+fn queries_match_memory_storage_after_reopen() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let path = Path::from(["root"]);
+    let file = FileStorage::new(&directory);
+    let memory = MemoryStorage::new();
+    file.accept_at(&example_tree(), &path, time(1000.0))
+        .unwrap();
+    memory
+        .accept_at(&example_tree(), &path, time(1000.0))
+        .unwrap();
+    drop(file);
+    let file = FileStorage::new(&directory);
+    let queries = vec![
+        Query::new(path.clone()),
+        Query::new(path.clone()).with_count(Some(2)),
+        Query::new(path.clone())
+            .with_range(Some(time(3.0)), Some(time(0.0)))
+            .with_count(Some(1)),
+        Query::new(path.clone())
+            .with_range(Some(time(3.5)), None)
+            .with_count(Some(2)),
+        Query::new(path.clone())
+            .with_range(Some(time(1.0)), None)
+            .with_count(Some(2)),
+        Query::new(path.clone())
+            .with_range(Some(time(1.0)), Some(time(4.0)))
+            .with_depth(Some(1)),
+        Query::new(path.clone())
+            .with_range(Some(time(4.0)), Some(time(1.0)))
+            .with_count(Some(2)),
+        Query::new(path.clone()).with_range(Some(time(2.0)), Some(time(2.0))),
+        Query::new(path.clone()).with_count(Some(0)),
+        Query::new(path.clone())
+            .with_depth(Some(1))
+            .with_count(Some(0)),
+    ];
+    for query in queries {
+        assert_eq!(file.read(&query).unwrap(), memory.read(&query).unwrap());
+    }
+}
+
+#[test]
+fn deletions_match_pruned_memory_storage() {
+    let deletions = vec![
+        (None, None, Some(0), None),
+        (None, Some(3.0), Some(0), None),
+        (Some(2.0), None, Some(0), None),
+        (Some(1.0), Some(4.0), Some(0), None),
+        (Some(4.0), Some(1.0), Some(0), None),
+        (None, None, Some(1), None),
+        (None, Some(3.0), Some(1), None),
+        (Some(1.0), Some(4.0), None, None),
+        (None, None, None, Some(1)),
+        (None, None, Some(0), Some(2)),
+        (None, Some(3.0), None, Some(1)),
+        (Some(2.0), None, None, Some(1)),
+        (Some(1.0), Some(4.0), None, Some(2)),
+        (Some(4.0), Some(1.0), None, Some(1)),
+        (None, None, None, Some(0)),
+    ];
+    for (start, end, depth, count) in deletions {
+        let temporary = TestDirectory::new();
+        let directory = temporary.storage_directory();
+        let path = Path::from(["root"]);
+        let file = FileStorage::new(&directory);
+        let memory = MemoryStorage::new();
+        file.accept_at(&example_tree(), &path, time(1000.0))
+            .unwrap();
+        memory
+            .accept_at(&example_tree(), &path, time(1000.0))
+            .unwrap();
+        let query = Query::new(path.clone())
+            .with_range(start.map(time), end.map(time))
+            .with_depth(depth)
+            .with_count(count);
+        file.delete(&query).unwrap();
+        memory.delete(&query).unwrap();
+        drop(file);
+        let reopened = FileStorage::new(&directory);
+        assert_eq!(
+            pruned(&reopened.read(&Query::new(path.clone())).unwrap()),
+            pruned(&memory.read(&Query::new(path)).unwrap()),
+            "start={start:?}, end={end:?}, depth={depth:?}, count={count:?}"
+        );
+    }
+}
+
+#[test]
+fn corrupted_and_segmented_files_are_not_overwritten() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let corrupted_directory = directory.join("corrupted");
+    fs::create_dir_all(&corrupted_directory).unwrap();
+    let corrupted_file = corrupted_directory.join("samples.bin");
+    fs::write(&corrupted_file, [1, 2, 3]).unwrap();
+    let corrupted = FileStorage::new(&directory);
+    let path = Path::from(["corrupted"]);
+    assert!(corrupted.read(&Query::new(path.clone())).is_err());
+    assert!(
+        corrupted
+            .accept_at(
+                &SampleTree::of_value(Value::Integer(2), Some(time(2.0))),
+                &path,
+                time(3.0),
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(&corrupted_file).unwrap(), vec![1, 2, 3]);
+
+    let segmented = FileStorage::new(&directory);
+    let segmented_path = Path::from(["segmented"]);
+    segmented
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(1), Some(time(1.0))),
+            &segmented_path,
+            time(2.0),
+        )
+        .unwrap();
+    let segmented_directory = directory.join("segmented");
+    let sample_file = segmented_directory.join("samples.bin");
+    let segment_file = segmented_directory.join("samples-1.000.bin");
+    let original = fs::read(&sample_file).unwrap();
+    fs::write(&segment_file, b"segment").unwrap();
+    assert!(matches!(
+        segmented.read(&Query::new(segmented_path.clone())),
+        Err(StorageError::Unsupported(_))
+    ));
+    assert!(
+        segmented
+            .accept_at(
+                &SampleTree::of_value(Value::Integer(2), Some(time(2.0))),
+                &segmented_path,
+                time(3.0),
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(&sample_file).unwrap(), original);
+    assert_eq!(fs::read(&segment_file).unwrap(), b"segment");
+}
+
+#[test]
+fn foreign_files_are_ignored_and_preserved() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let storage = FileStorage::new(&directory);
+    let path = Path::from(["a"]);
+    storage
+        .accept_at(
+            &SampleTree::of_value(Value::Integer(1), Some(time(1.0))),
+            &path,
+            time(2.0),
+        )
+        .unwrap();
+    let node = directory.join("a");
+    fs::write(node.join(".DS_Store"), b"foreign").unwrap();
+    fs::create_dir(node.join("Invalid")).unwrap();
+    fs::create_dir(node.join("%61")).unwrap();
+    let tree = storage
+        .read(&Query::new(path.clone()).with_depth(Some(1)))
+        .unwrap();
+    assert!(tree.children.is_empty());
+    storage.delete(&Query::new(path)).unwrap();
+    assert!(node.join(".DS_Store").exists());
+    assert!(node.join("Invalid").exists());
+    assert!(node.join("%61").exists());
+    assert!(!node.join("samples.bin").exists());
+}
+
+#[test]
+fn empty_trees_do_not_create_directories() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let storage = FileStorage::new(&directory);
+    let mut tree = SampleTree::empty();
+    tree.children
+        .insert("empty".to_owned(), SampleTree::empty());
+    storage.accept_at(&tree, &Path::empty(), time(1.0)).unwrap();
+    assert!(!directory.exists());
+    assert_eq!(
+        storage
+            .read(&Query::new(Path::empty()))
+            .unwrap()
+            .total_samples(),
+        0
+    );
+}
+
+#[test]
+fn sample_tree_children_are_written_recursively() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let storage = FileStorage::new(&directory);
+    storage
+        .accept_at(&example_tree(), &Path::from(["root"]), time(10.0))
+        .unwrap();
+    assert!(directory.join("root").join("samples.bin").exists());
+    assert!(
+        directory
+            .join("root")
+            .join("a")
+            .join("samples.bin")
+            .exists()
+    );
+    assert!(
+        directory
+            .join("root")
+            .join("a")
+            .join("b")
+            .join("samples.bin")
+            .exists()
+    );
+    let tree = storage.read(&Query::new(Path::from(["root"]))).unwrap();
+    assert_eq!(tree.children["a"].children["b"].samples.len(), 1);
+    assert_eq!(tree.children["a"].samples.len(), 2);
+    assert_eq!(tree.samples.len(), 5);
+}

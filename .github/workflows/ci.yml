@@ -51,10 +51,12 @@ jobs:
           python -m pip install --user --upgrade uv
           python -m uv tool run ruff check conformance
       - run: python -m pip install 'git+https://github.com/DLR-RB/soil-core-python.git@3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d'
-      - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node --bin soil-benchmark
+      - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node --bin soil-benchmark --bin soil-file-storage
       - run: python conformance/python_reference.py --vectors conformance/vectors/binary.json --rust-cli target/debug/soil-codec
       - run: python conformance/storage_python_reference.py --vectors conformance/vectors/storage.json --check
+      - run: python conformance/file_storage_python.py --rust-cli target/debug/soil-file-storage
       - run: python conformance/subscription_python_reference.py --vectors conformance/vectors/subscriptions.json --check
       - run: python conformance/storage_live_python.py --rust-binary target/debug/soil-storage-node --mode all
+      - run: python conformance/file_storage_live_python.py --rust-binary target/debug/soil-storage-node
       - run: python conformance/subscriptions_live_python.py --rust-binary target/debug/soil-subscription-node --mode all
       - run: python conformance/benchmark_compare.py --rust-binary target/debug/soil-benchmark --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
