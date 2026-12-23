@@ -141,7 +141,21 @@ The file backend now selects from its already canonicalized, deduplicated segmen
 | 1 MiB, query all 10,000 | 2.5960 ms | 2.3484 ms | −9.5% |
 | 1 MiB, query newest 100 | 1.9392 ms | 1.7767 ms | −8.4% |
 
-A repeated optimization run showed lower central read times in most cases; the 4 KiB results remained inside their original noise intervals. These are central-estimate ratios, not a formal significance claim. Append, backfill and device workloads were not changed by this patch and varied substantially between runs, so those variations are not attributed to the read optimization. Directory enumeration and append-cache overhead remain the next measurement targets.
+A repeated optimization run showed lower central read times in most cases; the 4 KiB results remained inside their original noise intervals. These are central-estimate ratios, not a formal significance claim. Append, backfill and device workloads were not changed by this patch and varied substantially between runs, so those variations are not attributed to the read optimization. The following append optimization evaluates the remaining directory enumeration and cache overhead.
+
+### Append newest-segment lookup
+
+Append and append-cache initialization now find the newest segment in one linear directory pass instead of allocating and sorting the complete segment list. Sorted lists are still built for reads and backfills, and external canonical segment additions still invalidate the append cache. Public APIs and file formats are unchanged.
+
+Three optimized runs used the same 30-sample settings as the immediate `main` baseline. Central estimates for the 4 KiB case with 38 history files and 200 device files were:
+
+| Operation | `main` | Run 1 | Run 2 | Run 3 |
+| --- | ---: | ---: | ---: | ---: |
+| Batch append of 10,000 samples | 21.471 ms | 19.967 ms | 20.416 ms | 20.381 ms |
+| Append one sample to 10,000 existing samples | 773.75 µs | 754.74 µs | 684.86 µs | 706.48 µs |
+| Append once to each of 100 devices, total | 44.329 ms | 42.053 ms | 41.076 ms | 43.096 ms |
+
+The optimized central values are approximately 5–7% lower for batch append, 3–12% lower for single append, and 3–7% lower for the 100-device total. Other limits and unchanged read/backfill workloads varied too much between runs for a reliable conclusion, so no improvement is claimed for them. These remain preliminary local measurements rather than a universal performance guarantee.
 
 ## Loopback network results
 

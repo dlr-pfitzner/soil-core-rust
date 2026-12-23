@@ -10,7 +10,9 @@ use bytes::{Bytes, BytesMut};
 
 use super::format::BinarySampleFileFormat;
 use super::naming::{component_for_directory_name, directory_name};
-use super::segments::{SampleRange, Segment, bounds, segment_key, segments as list_segments};
+use super::segments::{
+    SampleRange, Segment, bounds, newest_segment, segment_key, segments as list_segments,
+};
 use crate::components::{
     AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, Provider, Receiver, Storage,
 };
@@ -258,12 +260,12 @@ fn write_encoded_samples(
     if encoded.is_empty() {
         return Ok(());
     }
-    let segments = list_segments(directory)?;
+    let newest = newest_segment(directory)?;
     let cached = state.append.get(directory).cloned();
     let append = match cached {
-        Some(append) if append_cache_is_valid(&append, &segments) => append,
+        Some(append) if append_cache_is_valid(&append, newest.as_ref()) => append,
         _ => {
-            let append = load_append_state(directory, format, &segments)?;
+            let append = load_append_state(directory, format, newest)?;
             state.append.insert(directory.to_path_buf(), append.clone());
             append
         }
@@ -284,8 +286,8 @@ fn write_encoded_samples(
     insert_samples(directory, format, maximum_file_size, state, encoded)
 }
 
-fn append_cache_is_valid(append: &AppendState, segments: &[Segment]) -> bool {
-    match segments.last() {
+fn append_cache_is_valid(append: &AppendState, newest: Option<&Segment>) -> bool {
+    match newest {
         Some(segment) => {
             append.file_exists
                 && segment.key == append.segment.key
@@ -298,9 +300,9 @@ fn append_cache_is_valid(append: &AppendState, segments: &[Segment]) -> bool {
 fn load_append_state(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
-    segments: &[Segment],
+    newest: Option<Segment>,
 ) -> Result<AppendState, StorageError> {
-    let Some(segment) = segments.last().cloned() else {
+    let Some(segment) = newest else {
         return Ok(AppendState::new(Segment::new(directory, None)));
     };
     let existing = read_segment(&segment.path, format)?.samples;
