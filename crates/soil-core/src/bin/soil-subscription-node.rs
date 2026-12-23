@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -5,9 +6,12 @@ use async_trait::async_trait;
 use serde_json::{Value as JsonValue, json};
 use soil_core::adapters::{HostedObservableStorage, RemoteObservableStorage};
 use soil_core::components::{AsyncReceiver, ComponentError, ObservableStorage, SubscriptionUpdate};
+use soil_core::messaging::{
+    ReconnectingConfig, ReconnectingConnection, SplittableMessageConnection,
+};
 use soil_core::storage::{MemoryStorage, Query};
-use soil_core::transport::BinaryTcpConnection;
-use soil_core::{Path, SampleTree, Timestamp, Value};
+use soil_core::transport::{BinaryTcpConnection, TransportError};
+use soil_core::{Message, MessageType, Path, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
@@ -38,6 +42,16 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
+async fn wait_until(mut condition: impl FnMut() -> bool) -> Result<(), Box<dyn std::error::Error>> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 fn values(tree: &SampleTree) -> Vec<JsonValue> {
     tree.samples
         .iter()
@@ -46,6 +60,22 @@ fn values(tree: &SampleTree) -> Vec<JsonValue> {
             _ => JsonValue::Null,
         })
         .collect()
+}
+
+fn update_summary(collector: &Collector) -> JsonValue {
+    let updates = collector
+        .updates
+        .lock()
+        .expect("collector lock poisoned")
+        .iter()
+        .map(|update| {
+            json!({
+                "path": update.path.iter().collect::<Vec<_>>(),
+                "values": values(&update.tree),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!(updates)
 }
 
 async fn serve(address: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -142,6 +172,99 @@ async fn client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn reconnect_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let factory_address = address.to_owned();
+    let connection = ReconnectingConnection::new(
+        move || {
+            let address = factory_address.clone();
+            async move {
+                let stream = TcpStream::connect(address.as_str()).await?;
+                let stream = BinaryTcpConnection::try_new(stream)?;
+                Ok::<Box<dyn SplittableMessageConnection>, TransportError>(Box::new(stream))
+            }
+        },
+        ReconnectingConfig {
+            retry_interval: Duration::from_millis(50),
+            max_retry_interval: Duration::from_millis(200),
+            ..ReconnectingConfig::default()
+        },
+    )?;
+    let remote = RemoteObservableStorage::new(
+        Box::new(connection.clone()),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    let collector = Arc::new(Collector {
+        updates: StdMutex::new(Vec::new()),
+    });
+    remote.set_receiver(Some(collector.clone()));
+    connection.start();
+    let included = Path::from(["a"]);
+    let excluded = Path::from(["a", "x"]);
+
+    remote.include(included.clone(), None).await?;
+    remote.accept(value_tree(1), excluded.clone()).await?;
+    wait_until(|| {
+        !collector
+            .updates
+            .lock()
+            .expect("collector lock poisoned")
+            .is_empty()
+    })
+    .await?;
+    remote.read(Query::new(excluded.clone())).await?;
+
+    let callback_connection = connection.clone();
+    let callback_path = included.clone();
+    let callback_calls = Arc::new(AtomicUsize::new(0));
+    let on_open_calls = callback_calls.clone();
+    connection.on_open(move || {
+        let connection = callback_connection.clone();
+        let path = callback_path.clone();
+        let calls = on_open_calls.clone();
+        async move {
+            connection
+                .send(Message::new(MessageType::SubscriptionInclusion, path))
+                .await?;
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    println!("{}", json!({"updates": update_summary(&collector)}));
+
+    let command = tokio::task::spawn_blocking(|| {
+        let mut command = String::new();
+        std::io::stdin().read_line(&mut command)?;
+        Ok::<String, std::io::Error>(command)
+    })
+    .await??;
+    if command.trim() != "next" {
+        return Err("expected next command".into());
+    }
+    wait_until(|| callback_calls.load(Ordering::SeqCst) >= 1).await?;
+
+    remote.accept(value_tree(2), excluded.clone()).await?;
+    wait_until(|| {
+        collector
+            .updates
+            .lock()
+            .expect("collector lock poisoned")
+            .len()
+            >= 2
+    })
+    .await?;
+    let stored = remote.read(Query::new(excluded)).await?;
+    println!(
+        "{}",
+        json!({
+            "updates": update_summary(&collector),
+            "stored": values(&stored),
+        })
+    );
+    connection.stop();
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -151,6 +274,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "serve" => serve(&address).await,
         "serve-multi" => serve_multi(&address).await,
         "client" => client(&address).await,
-        _ => Err("usage: soil-subscription-node serve|serve-multi|client <address>".into()),
+        "reconnect-client" => reconnect_client(&address).await,
+        _ => Err(
+            "usage: soil-subscription-node serve|serve-multi|client|reconnect-client <address>"
+                .into(),
+        ),
     }
 }

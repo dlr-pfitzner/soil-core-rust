@@ -19,7 +19,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Bounded `cargo-fuzz` smoke jobs for binary decoding, framing and persistent sample files
 - Serialized remote storage by default and opt-in bounded request pipelining
 - Opt-in reconnecting connections with retry backoff, bounded/aging queues, explicit lifecycle callbacks and generation-safe pending requests
-- Python binary, storage, file-storage, subscription and live TCP interoperability
+- Python binary, storage, file-storage, subscription, live TCP and same-address reconnect interoperability
 - Rust Criterion benchmarks and a matched Rust/Python benchmark runner
 - Ruff linting for the Python conformance tools
 

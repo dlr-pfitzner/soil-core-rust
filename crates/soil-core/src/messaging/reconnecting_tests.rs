@@ -432,6 +432,34 @@ async fn stop_interrupts_pending_receive() {
 }
 
 #[tokio::test]
+async fn pipelined_adapter_can_be_created_before_start() {
+    let (_mock_connection, shared) = mock(true);
+    let connection = ReconnectingConnection::from_factory(
+        factory(connections(std::slice::from_ref(&shared))),
+        config(),
+    )
+    .unwrap();
+    let remote = RemoteStorage::pipelined_with_limits(
+        Box::new(connection.clone()),
+        Duration::from_secs(1),
+        Duration::from_millis(20),
+        1,
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    connection.start();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        remote.read(Query::new(Path::from(["a"]))),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.samples[0].value, Value::Integer(99));
+    connection.stop();
+}
+
+#[tokio::test]
 async fn start_after_stop_uses_a_new_connection() {
     let (_first_connection, first) = mock(false);
     let (_second_connection, second) = mock(false);

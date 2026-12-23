@@ -5,8 +5,11 @@ use std::time::Duration;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use soil_core::adapters::{HostedStorage, RemoteStorage};
 use soil_core::components::AsyncStorage;
+use soil_core::messaging::{
+    ReconnectingConfig, ReconnectingConnection, SplittableMessageConnection,
+};
 use soil_core::storage::{FileStorage, MemoryStorage, Query};
-use soil_core::transport::BinaryTcpConnection;
+use soil_core::transport::{BinaryTcpConnection, TransportError};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -208,6 +211,73 @@ async fn pipeline_client(address: &str) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+async fn reconnect_client(
+    address: &str,
+    pipelined: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let factory_address = address.to_owned();
+    let connection = ReconnectingConnection::new(
+        move || {
+            let address = factory_address.clone();
+            async move {
+                let stream = TcpStream::connect(address.as_str()).await?;
+                let stream = BinaryTcpConnection::try_new(stream)?;
+                Ok::<Box<dyn SplittableMessageConnection>, TransportError>(Box::new(stream))
+            }
+        },
+        ReconnectingConfig {
+            retry_interval: Duration::from_millis(50),
+            max_retry_interval: Duration::from_millis(200),
+            ..ReconnectingConfig::default()
+        },
+    )?;
+    let remote = if pipelined {
+        RemoteStorage::pipelined(
+            Box::new(connection.clone()),
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+        )
+    } else {
+        RemoteStorage::new(
+            Box::new(connection.clone()),
+            Duration::from_secs(5),
+            Duration::from_millis(50),
+        )
+    };
+    connection.start();
+    let path = Path::from(["reconnect"]);
+
+    remote
+        .accept(
+            SampleTree::of_value(Value::Integer(1), Some(time(1.0))),
+            path.clone(),
+        )
+        .await?;
+    let first = remote.read(Query::new(path.clone())).await?;
+    println!("{}", large_summary(&first));
+
+    let command = tokio::task::spawn_blocking(|| {
+        let mut command = String::new();
+        std::io::stdin().read_line(&mut command)?;
+        Ok::<String, std::io::Error>(command)
+    })
+    .await??;
+    if command.trim() != "next" {
+        return Err("expected next command".into());
+    }
+
+    remote
+        .accept(
+            SampleTree::of_value(Value::Integer(2), Some(time(2.0))),
+            path.clone(),
+        )
+        .await?;
+    let second = remote.read(Query::new(path)).await?;
+    println!("{}", large_summary(&second));
+    connection.stop();
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -222,8 +292,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "client" => client(&address).await,
         "large-client" => large_client(&address).await,
         "pipeline-client" => pipeline_client(&address).await,
+        "reconnect-client" => reconnect_client(&address, false).await,
+        "reconnect-pipeline-client" => reconnect_client(&address, true).await,
         _ => Err(
-            "usage: soil-storage-node serve|serve-persistent|client|large-client|pipeline-client <address> [directory]"
+            "usage: soil-storage-node serve|serve-persistent|client|large-client|pipeline-client|reconnect-client|reconnect-pipeline-client <address> [directory]"
                 .into(),
         ),
     }

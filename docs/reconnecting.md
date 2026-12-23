@@ -4,7 +4,7 @@
 
 ## Setup
 
-The factory must create a fresh `SplittableMessageConnection` for every attempt. `start()` must be called inside a Tokio runtime. Keep a clone of the wrapper to control its lifecycle after passing another clone to an adapter.
+The factory must create a fresh `SplittableMessageConnection` for every attempt. `start()` must be called inside a Tokio runtime. Keep a clone of the wrapper to control its lifecycle after passing another clone to an adapter. Adapters and their receiver tasks may be created before `start()`; starting the wrapper is not a close event.
 
 ```rust
 use std::net::SocketAddr;
@@ -63,3 +63,21 @@ Pass `Box::new(connection.clone())` to `RemoteStorage::new` for serialized reque
 - `on_open` runs for the first connection and every reconnect after the new receiver is active. Its task is cancelled on the next generation or `stop()`, and callback errors do not stop reconnection.
 
 Server-side state is not restored automatically. Applications must use `on_open` to recreate subscriptions and any other per-connection state. Local subscription rules remain available in `RemoteObservableStorage`, but the inclusion and exclusion messages must be sent again for each new connection.
+
+## Python interoperability verification
+
+The live conformance modes keep the Rust client process alive while Python stops the listener and active connection, then starts a new host on the same port with the same underlying storage.
+
+```bash
+cargo build --bin soil-storage-node --bin soil-subscription-node
+python3 conformance/storage_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node \
+  --mode reconnect
+python3 conformance/subscriptions_live_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-subscription-node \
+  --mode reconnect
+```
+
+The storage run covers serialized and pipelined clients and verifies persisted plus newly written samples after reconnect. The subscription run uses fresh server-side rules after restart and verifies that `on_open` restores the inclusion before a second update arrives.
