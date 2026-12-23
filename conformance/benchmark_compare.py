@@ -18,6 +18,7 @@ RESPONSE_SAMPLES_PER_MESSAGE = 5957
 SCENARIOS = (
     "small_sequential",
     "large",
+    "nested_large",
     "mixed",
     "reads_sequential",
     "reads_pipelined",
@@ -88,6 +89,31 @@ def large_path():
     return Path.of("large")
 
 
+def nested_path():
+    from soil.data import Path
+
+    return Path.of("nested")
+
+
+def nested_child_path(index):
+    from soil.data import Path
+
+    return Path.of("nested", f"child-{index}")
+
+
+def nested_layout(total):
+    children = min(40, total)
+    base, remainder = divmod(total, children)
+    return [
+        (
+            index,
+            index * base + min(index, remainder),
+            base + (1 if index < remainder else 0),
+        )
+        for index in range(children)
+    ]
+
+
 def large_chunk(start, end):
     from soil.data import Sample, SampleTree, Timestamp, Value
 
@@ -152,6 +178,23 @@ async def large(config):
         await read_large(remote, path, config.large_samples)
 
 
+async def nested_large(config):
+    async with connected() as remote:
+        layout = nested_layout(config.large_samples)
+        for child, start, count in layout:
+            path = nested_child_path(child)
+            for offset in range(0, count, 128):
+                chunk_start = start + offset
+                await write_large_chunk(
+                    remote, path, chunk_start, min(chunk_start + 128, start + count)
+                )
+        tree = await remote.tree(nested_path())
+        assert tree.totalNumberOfSamples == config.large_samples
+        assert len(tree.children) == len(layout)
+        for child, _, count in layout:
+            assert tree.children[f"child-{child}"].totalNumberOfSamples == count
+
+
 async def mixed(config):
     async with connected() as remote:
         path = large_path()
@@ -188,6 +231,8 @@ async def run_scenario(config, scenario):
         await small_sequential(config)
     elif scenario == "large":
         await large(config)
+    elif scenario == "nested_large":
+        await nested_large(config)
     elif scenario == "mixed":
         await mixed(config)
     elif scenario == "reads_sequential":

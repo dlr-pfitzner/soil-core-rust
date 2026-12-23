@@ -10,9 +10,10 @@ use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
-const SCENARIOS: [&str; 5] = [
+const SCENARIOS: [&str; 6] = [
     "small_sequential",
     "large",
+    "nested_large",
     "mixed",
     "reads_sequential",
     "reads_pipelined",
@@ -81,6 +82,31 @@ fn device_path(index: i64) -> Path {
     let mut path = Path::from(["devices"]);
     path.push(format!("device-{index}"));
     path
+}
+
+fn nested_path() -> Path {
+    Path::from(["nested"])
+}
+
+fn nested_child_path(index: i64) -> Path {
+    let mut path = nested_path();
+    path.push(format!("child-{index}"));
+    path
+}
+
+fn nested_layout(total: i64) -> Vec<(i64, i64, i64)> {
+    let children = total.min(40);
+    let base = total / children;
+    let remainder = total % children;
+    (0..children)
+        .map(|index| {
+            (
+                index,
+                index * base + index.min(remainder),
+                base + if index < remainder { 1 } else { 0 },
+            )
+        })
+        .collect()
 }
 
 async fn connected(
@@ -187,6 +213,32 @@ async fn large(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     finish(remote, server).await
 }
 
+async fn nested_large(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+    let (remote, server) = connected(false).await?;
+    let layout = nested_layout(config.large_samples);
+    for (child, start, count) in &layout {
+        let path = nested_child_path(*child);
+        for offset in (0..*count).step_by(128) {
+            let chunk_start = start + offset;
+            write_large_chunk(
+                &remote,
+                &path,
+                chunk_start,
+                (chunk_start + 128).min(start + count),
+            )
+            .await;
+        }
+    }
+    let result = remote.read(Query::new(nested_path())).await.unwrap();
+    assert_eq!(result.total_samples(), config.large_samples as usize);
+    assert_eq!(result.children.len(), layout.len());
+    for (child, _, count) in layout {
+        let child_tree = result.children.get(&format!("child-{child}")).unwrap();
+        assert_eq!(child_tree.total_samples(), count as usize);
+    }
+    finish(remote, server).await
+}
+
 async fn mixed(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     let (remote, server) = connected(false).await?;
     let large_path = Path::from(["large"]);
@@ -236,6 +288,7 @@ async fn run_scenario(config: &Config, scenario: &str) -> Result<(), Box<dyn std
     match scenario {
         "small_sequential" => small_sequential(config).await,
         "large" => large(config).await,
+        "nested_large" => nested_large(config).await,
         "mixed" => mixed(config).await,
         "reads_sequential" => reads(config, false).await,
         "reads_pipelined" => reads(config, true).await,

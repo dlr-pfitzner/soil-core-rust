@@ -224,27 +224,29 @@ The matched pipelined read workload is approximately **2.05× faster** than the 
 
 ## Matched Python/Java/Swift/Rust results
 
-`conformance/benchmark_compare.py` runs the same five scenarios against each implementation with its own client and host over loopback TCP; these are not cross-direction measurements. The recorded run used Rust 1.100.1 in release mode, Python 3.12.14 with core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Temurin Java 21.0.13.1 with core commit `6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9`, Swift 6.2.3 in release mode with core commit `cf9d6bb829a82833543585f516d1a74b57c6890b`, and Linux 6.18.62 x86_64 on an Intel Xeon Platinum 8581C at 2.30 GHz. It used 15 measured iterations and 3 warmup iterations per scenario.
+`conformance/benchmark_compare.py` runs the same six scenarios against each implementation with its own client and host over loopback TCP; these are not cross-direction measurements. The recorded run used Rust 1.100.1 in release mode, Python 3.12.14 with core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Temurin Java 21.0.13.1 with core commit `6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9`, Swift 6.2.3 in release mode with core commit `cf9d6bb829a82833543585f516d1a74b57c6890b`, and Linux 6.18.62 x86_64 on an Intel Xeon Platinum 8581C at 2.30 GHz. It used 15 measured iterations and 3 warmup iterations per scenario.
 
-All four runners used identical paths, integer values, whole-second timestamps and write chunks, `TCP_NODELAY` on client and server sockets, and connection setup/teardown inside the measured region. At 6,000 samples, every response strategy produced two messages split into 5,957 + 43 samples, not 6,000 independent messages. The Swift runner uses a custom splitter because the reference `DataMessageSplitter` emits one message per sample. Cells below show mean / p95 in milliseconds.
+All four runners used identical paths, integer values, whole-second timestamps and write chunks, `TCP_NODELAY` on client and server sockets, and connection setup/teardown inside the measured region. In the flat `large` scenario at 6,000 samples, every response strategy produced two messages split into 5,957 + 43 samples, not 6,000 independent messages. The Swift runner uses a custom splitter because the reference `DataMessageSplitter` emits one message per sample. `nested_large` distributes 6,000 samples over 40 children with 128-sample write chunks per child; every runner verifies the total, child count and per-child counts. Cells below show mean / p95 in milliseconds.
 
 | Scenario | Python mean / p95 | Java mean / p95 | Swift mean / p95 | Rust mean / p95 |
 | --- | ---: | ---: | ---: | ---: |
-| 100 small devices, sequential write/read | 36.750 / 44.769 ms | 54.000 / 71.878 ms | 53.943 / 100.614 ms | 6.472 / 19.408 ms |
-| 6,000 samples, chunked write and read | 139.333 / 148.999 ms | 13.509 / 21.826 ms | 50.784 / 52.502 ms | 4.298 / 4.733 ms |
-| Mixed 48 small devices and 6,000 large samples | 164.502 / 182.382 ms | 34.071 / 45.471 ms | 50.654 / 50.826 ms | 6.631 / 7.012 ms |
-| 100 sequential reads after identical writes | 35.886 / 40.923 ms | 41.149 / 54.703 ms | 53.986 / 100.975 ms | 4.672 / 5.564 ms |
-| 100 pipelined reads after identical writes | 30.833 / 39.776 ms | 17.151 / 20.663 ms | 50.643 / 50.817 ms | 1.933 / 2.363 ms |
+| 100 small devices, sequential write/read | 36.573 / 41.583 ms | 61.924 / 104.941 ms | 50.585 / 50.691 ms | 5.052 / 5.280 ms |
+| 6,000 samples, chunked write and read | 145.489 / 172.035 ms | 12.791 / 15.428 ms | 50.654 / 50.806 ms | 4.446 / 5.152 ms |
+| 6,000 samples over 40 children, chunked write and read | 148.230 / 159.731 ms | 17.726 / 20.597 ms | 50.729 / 50.968 ms | 3.795 / 4.603 ms |
+| Mixed 48 small devices and 6,000 large samples | 163.219 / 176.868 ms | 29.951 / 36.239 ms | 50.686 / 51.268 ms | 6.811 / 7.511 ms |
+| 100 sequential reads after identical writes | 34.987 / 37.004 ms | 45.918 / 74.518 ms | 54.429 / 102.608 ms | 5.556 / 11.290 ms |
+| 100 pipelined reads after identical writes | 31.505 / 46.254 ms | 15.481 / 18.865 ms | 50.849 / 52.228 ms | 1.637 / 1.821 ms |
 
 Mean elapsed-time factors against Rust are:
 
 | Scenario | Python/Rust | Java/Rust | Swift/Rust |
 | --- | ---: | ---: | ---: |
-| 100 small devices, sequential write/read | 5.68× | 8.34× | 8.34× |
-| 6,000 samples, chunked write and read | 32.41× | 3.14× | 11.81× |
-| Mixed 48 small devices and 6,000 large samples | 24.81× | 5.14× | 7.64× |
-| 100 sequential reads after identical writes | 7.68× | 8.81× | 11.55× |
-| 100 pipelined reads after identical writes | 15.95× | 8.87× | 26.19× |
+| 100 small devices, sequential write/read | 7.24× | 12.26× | 10.01× |
+| 6,000 samples, chunked write and read | 32.72× | 2.88× | 11.39× |
+| 6,000 samples over 40 children, chunked write and read | 39.06× | 4.67× | 13.37× |
+| Mixed 48 small devices and 6,000 large samples | 23.96× | 4.40× | 7.44× |
+| 100 sequential reads after identical writes | 6.30× | 8.26× | 9.80× |
+| 100 pipelined reads after identical writes | 19.24× | 9.46× | 31.06× |
 
 Important comparability limits are:
 
@@ -258,9 +260,8 @@ These are preliminary single-environment measurements, not a universal language 
 
 ## Remaining cross-language matrix
 
-The shared matrix now covers the pinned Python, Java, Swift and Rust references for the five network workloads above. Additional workloads and measurements remain open:
+The shared matrix now covers the pinned Python, Java, Swift and Rust references for the six network workloads above. Additional workloads and measurements remain open:
 
-- one large nested tree
 - fragmented frames
 - subscriber fan-out and slow-receiver isolation
 - additional hardware, longer runs and cross-direction measurements

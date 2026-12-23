@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -30,7 +31,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class SoilJavaBenchmark {
     private static final int RESPONSE_SAMPLES_PER_MESSAGE = 5957;
     private static final String[] SCENARIOS = {
-        "small_sequential", "large", "mixed", "reads_sequential", "reads_pipelined"
+        "small_sequential", "large", "nested_large", "mixed",
+        "reads_sequential", "reads_pipelined"
     };
 
     private SoilJavaBenchmark() {
@@ -102,26 +104,33 @@ public final class SoilJavaBenchmark {
     private static List<Message> split(Message message) {
         if (message.type() != MessageType.DATA
                 || message.id() == null
-                || message.tree().samples().size() <= RESPONSE_SAMPLES_PER_MESSAGE) {
+                || (message.tree().samples().size() <= RESPONSE_SAMPLES_PER_MESSAGE
+                    && message.tree().children.isEmpty())) {
             return List.of(message);
         }
-        if (!message.tree().children.isEmpty()) {
-            throw new IllegalArgumentException("benchmark splitter requires a flat response");
-        }
-        List<Sample> samples = message.tree().samples();
-        int totalMessages = (samples.size() + RESPONSE_SAMPLES_PER_MESSAGE - 1)
-                / RESPONSE_SAMPLES_PER_MESSAGE;
-        List<Message> result = new ArrayList<>(totalMessages);
-        for (int start = 0; start < samples.size(); start += RESPONSE_SAMPLES_PER_MESSAGE) {
-            int end = Math.min(start + RESPONSE_SAMPLES_PER_MESSAGE, samples.size());
-            result.add(Message.samples(
-                    samples.subList(start, end),
-                    message.path(),
-                    message.id(),
-                    (long) totalMessages
-            ));
+        List<Message> parts = new ArrayList<>();
+        flatten(message.tree(), message.path(), message.id(), parts);
+        long totalMessages = parts.size();
+        List<Message> result = new ArrayList<>(parts.size());
+        for (Message part : parts) {
+            result.add(Message.tree(part.tree(), part.path(), part.id(), totalMessages));
         }
         return result;
+    }
+
+    private static void flatten(SampleTree tree, Path path, Long id, List<Message> parts) {
+        List<Sample> samples = tree.samples();
+        if (samples.isEmpty() && tree.children.isEmpty()) {
+            parts.add(Message.tree(tree, path, id, 1L));
+        } else {
+            for (int start = 0; start < samples.size(); start += RESPONSE_SAMPLES_PER_MESSAGE) {
+                int end = Math.min(start + RESPONSE_SAMPLES_PER_MESSAGE, samples.size());
+                parts.add(Message.samples(samples.subList(start, end), path, id, 1L));
+            }
+        }
+        for (Map.Entry<String, SampleTree> child : tree.children.entrySet()) {
+            flatten(child.getValue(), path.appending(child.getKey()), id, parts);
+        }
     }
 
     private static final class BenchmarkConnection implements AutoCloseable {
@@ -264,6 +273,29 @@ public final class SoilJavaBenchmark {
         return Path.of("large");
     }
 
+    private static Path nestedPath() {
+        return Path.of("nested");
+    }
+
+    private static Path nestedChildPath(int index) {
+        return Path.of("nested", "child-" + index);
+    }
+
+    private static List<int[]> nestedLayout(int total) {
+        int children = Math.min(40, total);
+        int base = total / children;
+        int remainder = total % children;
+        List<int[]> result = new ArrayList<>(children);
+        for (int index = 0; index < children; index++) {
+            result.add(new int[] {
+                index,
+                index * base + Math.min(index, remainder),
+                base + (index < remainder ? 1 : 0)
+            });
+        }
+        return result;
+    }
+
     private static List<Sample> largeSamples(int start, int end) {
         List<Sample> samples = new ArrayList<>(end - start);
         for (int index = start; index < end; index++) {
@@ -342,6 +374,37 @@ public final class SoilJavaBenchmark {
         }
     }
 
+    private static void nestedLarge(Config config) throws Exception {
+        try (BenchmarkConnection connection = BenchmarkConnection.connect()) {
+            List<int[]> layout = nestedLayout(config.largeSamples);
+            for (int[] item : layout) {
+                int child = item[0];
+                int start = item[1];
+                int count = item[2];
+                Path path = nestedChildPath(child);
+                for (int offset = 0; offset < count; offset += 128) {
+                    int chunkStart = start + offset;
+                    writeLargeChunk(
+                            connection.remote,
+                            path,
+                            chunkStart,
+                            Math.min(chunkStart + 128, start + count));
+                }
+            }
+            SampleTree tree = connection.remote.tree(
+                    nestedPath(), null, null, null, null).join();
+            if (count(tree) != config.largeSamples || tree.children.size() != layout.size()) {
+                throw new AssertionError("unexpected nested tree size");
+            }
+            for (int[] item : layout) {
+                SampleTree child = tree.children.get("child-" + item[0]);
+                if (child == null || count(child) != item[2]) {
+                    throw new AssertionError("unexpected nested child " + item[0]);
+                }
+            }
+        }
+    }
+
     private static void mixed(Config config) throws Exception {
         try (BenchmarkConnection connection = BenchmarkConnection.connect()) {
             Path path = largePath();
@@ -389,6 +452,7 @@ public final class SoilJavaBenchmark {
         switch (scenario) {
             case "small_sequential" -> smallSequential(config);
             case "large" -> large(config);
+            case "nested_large" -> nestedLarge(config);
             case "mixed" -> mixed(config);
             case "reads_sequential" -> reads(config, false);
             case "reads_pipelined" -> reads(config, true);
@@ -445,6 +509,18 @@ public final class SoilJavaBenchmark {
                 || parts.get(0).id() != 7
                 || parts.get(1).id() != 7) {
             throw new AssertionError("unexpected response split");
+        }
+        SampleTree nested = new SampleTree();
+        for (int child = 0; child < 40; child++) {
+            nested.children.put(
+                    "child-" + child,
+                    new SampleTree(largeSamples(child * 150, (child + 1) * 150)));
+        }
+        List<Message> nestedParts = split(Message.tree(nested, nestedPath(), 7L, 1L));
+        if (nestedParts.size() != 40
+                || nestedParts.stream().mapToInt(part -> count(part.tree())).sum() != 6000
+                || nestedParts.stream().anyMatch(part -> part.count() != 40 || part.id() != 7)) {
+            throw new AssertionError("unexpected nested response split");
         }
         Message independent = Message.samples(largeSamples(0, 6000), largePath());
         if (split(independent).size() != 1) {

@@ -9,6 +9,7 @@ private enum BenchmarkError: Error, CustomStringConvertible {
     case connectionFailed
     case unexpectedSmall(Int, String)
     case unexpectedLarge(Int, Int)
+    case unexpectedNested(String)
 
     var description: String {
         switch self {
@@ -20,6 +21,8 @@ private enum BenchmarkError: Error, CustomStringConvertible {
             "unexpected small result at device \(index): \(values)"
         case .unexpectedLarge(let expected, let actual):
             "expected \(expected) samples, got \(actual)"
+        case .unexpectedNested(let message):
+            message
         }
     }
 }
@@ -206,6 +209,7 @@ private struct Config {
     static let scenarios = [
         "small_sequential",
         "large",
+        "nested_large",
         "mixed",
         "reads_sequential",
         "reads_pipelined"
@@ -280,6 +284,27 @@ private func devicePath(_ index: Int) -> Path {
 
 private func largePath() -> Path {
     ["large"]
+}
+
+private func nestedPath() -> Path {
+    ["nested"]
+}
+
+private func nestedChildPath(_ index: Int) -> Path {
+    ["nested", "child-\(index)"]
+}
+
+private func nestedLayout(_ total: Int) -> [(child: Int, start: Int, count: Int)] {
+    let children = min(40, total)
+    let base = total / children
+    let remainder = total % children
+    return (0..<children).map { index in
+        (
+            child: index,
+            start: index * base + min(index, remainder),
+            count: base + (index < remainder ? 1 : 0)
+        )
+    }
 }
 
 private func largeSamples(_ start: Int, _ end: Int) -> [Sample] {
@@ -380,6 +405,36 @@ private func large(_ config: Config) async throws {
     }
 }
 
+private func nestedLarge(_ config: Config) async throws {
+    try await withConnection { connection in
+        let layout = nestedLayout(config.largeSamples)
+        for item in layout {
+            let path = nestedChildPath(item.child)
+            for offset in stride(from: 0, to: item.count, by: 128) {
+                let chunkStart = item.start + offset
+                await writeLargeChunk(
+                    connection.remote,
+                    path,
+                    chunkStart,
+                    min(chunkStart + 128, item.start + item.count)
+                )
+            }
+        }
+        let tree = await connection.remote.tree(
+            for: nestedPath(), from: nil, to: nil, depth: nil, limitPerNode: nil)
+        guard tree.totalNumberOfSamples == config.largeSamples,
+              tree.children.count == layout.count else {
+            throw BenchmarkError.unexpectedNested("unexpected nested tree size")
+        }
+        for item in layout {
+            guard let child = tree.children["child-\(item.child)"],
+                  child.totalNumberOfSamples == item.count else {
+                throw BenchmarkError.unexpectedNested("unexpected nested child \(item.child)")
+            }
+        }
+    }
+}
+
 private func mixed(_ config: Config) async throws {
     try await withConnection { connection in
         let path = largePath()
@@ -430,6 +485,8 @@ private func runScenario(_ config: Config, _ scenario: String) async throws {
         try await smallSequential(config)
     case "large":
         try await large(config)
+    case "nested_large":
+        try await nestedLarge(config)
     case "mixed":
         try await mixed(config)
     case "reads_sequential":
