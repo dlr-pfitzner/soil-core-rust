@@ -33,6 +33,19 @@ python3 conformance/python_reference.py \
 
 Review the resulting diff and update the Rust case constructor in `crates/soil-core/tests/conformance.rs` in the same change. Vector updates must not silently weaken existing coverage.
 
+## Storage vectors
+
+`vectors/storage.json` contains six operation sequences generated with the pinned Python `InMemoryStorage`. They cover selection order, forward and reverse intervals, count limits, depth, empty structures, duplicate timestamps and deletion. `crates/soil-core/tests/storage_conformance.rs` independently constructs and evaluates the same operations in Rust.
+
+```bash
+python3 conformance/storage_python_reference.py \
+  --python-core /path/to/soil-core-python \
+  --vectors conformance/vectors/storage.json \
+  --check
+```
+
+Use `--generate` instead of `--check` only for a deliberate vector update. Current-state replacement and untimed-sample ordering have additional focused Rust unit tests.
+
 ## Planned extensions
 
 - Framing vectors with fragmentation and resynchronization

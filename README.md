@@ -32,9 +32,10 @@ The first vertical slice contains:
 - Validation for truncation, trailing data, counts, unknown types, timestamps and nesting
 - Sync-byte framing with fragmentation and resynchronization
 - Synchronous history and current-state memory storage with range, depth and count queries
+- Linear batch merges and direct deletion without cloning subtrees
 - A binary TCP connection codec tested over loopback
-- 18 Python-reference vectors checked in both directions
-- Criterion benchmarks for small messages, large trees and framing
+- 18 binary vectors checked in both directions and six storage operation sequences cross-checked with Python
+- Criterion benchmarks for small messages, large trees, framing and storage operations
 
 This is a foundation, not yet the complete SOIL core. JSON, Compact JSON, Protobuf, subscriptions, hosted/remote component adapters, nodes, composition, reconnecting, additional transports and persistent storage are still planned.
 

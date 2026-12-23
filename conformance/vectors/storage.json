@@ -1,0 +1,610 @@
+{
+  "format": "soil-storage-vectors/1",
+  "specification_commit": "81da5b845f754fe65ecea184920d5e6de50c5f12",
+  "python_reference_commit": "3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d",
+  "cases": [
+    {
+      "name": "history_selection_orders",
+      "path": [
+        "a"
+      ],
+      "tree": {
+        "samples": [
+          {
+            "value": 1,
+            "time": 1.0
+          },
+          {
+            "value": 2,
+            "time": 2.0
+          },
+          {
+            "value": 3,
+            "time": 3.0
+          }
+        ],
+        "children": {}
+      },
+      "queries": [
+        {
+          "name": "all",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 3,
+                "time": 3.0
+              },
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "start_only",
+          "start": 1.0,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 3,
+                "time": 3.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "end_only",
+          "start": null,
+          "end": 2.0,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "forward",
+          "start": 1.0,
+          "end": 3.0,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 3,
+                "time": 3.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "reverse",
+          "start": 3.0,
+          "end": 1.0,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "equal",
+          "start": 2.0,
+          "end": 2.0,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [],
+            "children": {}
+          }
+        },
+        {
+          "name": "limited_all",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": 2,
+          "expected": {
+            "samples": [
+              {
+                "value": 3,
+                "time": 3.0
+              },
+              {
+                "value": 2,
+                "time": 2.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "zero",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": 0,
+          "expected": {
+            "samples": [],
+            "children": {}
+          }
+        }
+      ],
+      "delete": null,
+      "expected_after_delete": null
+    },
+    {
+      "name": "history_depth_and_structure",
+      "path": [],
+      "tree": {
+        "samples": [
+          {
+            "value": 1,
+            "time": 1.0
+          }
+        ],
+        "children": {
+          "child": {
+            "samples": [
+              {
+                "value": 2,
+                "time": 2.0
+              }
+            ],
+            "children": {
+              "grandchild": {
+                "samples": [
+                  {
+                    "value": 3,
+                    "time": 3.0
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        }
+      },
+      "queries": [
+        {
+          "name": "depth_zero",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        },
+        {
+          "name": "depth_one",
+          "start": null,
+          "end": null,
+          "depth": 1,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {
+              "child": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": 2.0
+                  }
+                ],
+                "children": {}
+              }
+            }
+          }
+        },
+        {
+          "name": "depth_two",
+          "start": null,
+          "end": null,
+          "depth": 2,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {
+              "child": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": 2.0
+                  }
+                ],
+                "children": {
+                  "grandchild": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": 3.0
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "structure_only",
+          "start": null,
+          "end": null,
+          "depth": null,
+          "count": 0,
+          "expected": {
+            "samples": [],
+            "children": {
+              "child": {
+                "samples": [],
+                "children": {
+                  "grandchild": {
+                    "samples": [],
+                    "children": {}
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "limited_per_node",
+          "start": null,
+          "end": null,
+          "depth": null,
+          "count": 1,
+          "expected": {
+            "samples": [
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {
+              "child": {
+                "samples": [
+                  {
+                    "value": 2,
+                    "time": 2.0
+                  }
+                ],
+                "children": {
+                  "grandchild": {
+                    "samples": [
+                      {
+                        "value": 3,
+                        "time": 3.0
+                      }
+                    ],
+                    "children": {}
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "delete": null,
+      "expected_after_delete": null
+    },
+    {
+      "name": "history_duplicate_timestamps",
+      "path": [
+        "duplicates"
+      ],
+      "tree": {
+        "samples": [
+          {
+            "value": 1,
+            "time": 1.0
+          },
+          {
+            "value": 2,
+            "time": 2.0
+          },
+          {
+            "value": 20,
+            "time": 2.0
+          },
+          {
+            "value": 3,
+            "time": 3.0
+          }
+        ],
+        "children": {}
+      },
+      "queries": [
+        {
+          "name": "all",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 3,
+                "time": 3.0
+              },
+              {
+                "value": 20,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        }
+      ],
+      "delete": null,
+      "expected_after_delete": null
+    },
+    {
+      "name": "history_delete_newest",
+      "path": [
+        "a"
+      ],
+      "tree": {
+        "samples": [
+          {
+            "value": 1,
+            "time": 1.0
+          },
+          {
+            "value": 2,
+            "time": 2.0
+          },
+          {
+            "value": 3,
+            "time": 3.0
+          }
+        ],
+        "children": {}
+      },
+      "queries": [
+        {
+          "name": "before",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 3,
+                "time": 3.0
+              },
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        }
+      ],
+      "delete": {
+        "name": "delete",
+        "start": null,
+        "end": null,
+        "depth": 0,
+        "count": 1
+      },
+      "expected_after_delete": {
+        "samples": [
+          {
+            "value": 2,
+            "time": 2.0
+          },
+          {
+            "value": 1,
+            "time": 1.0
+          }
+        ],
+        "children": {}
+      }
+    },
+    {
+      "name": "history_delete_forward_limited",
+      "path": [
+        "a"
+      ],
+      "tree": {
+        "samples": [
+          {
+            "value": 1,
+            "time": 1.0
+          },
+          {
+            "value": 2,
+            "time": 2.0
+          },
+          {
+            "value": 3,
+            "time": 3.0
+          }
+        ],
+        "children": {}
+      },
+      "queries": [
+        {
+          "name": "before",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 3,
+                "time": 3.0
+              },
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        }
+      ],
+      "delete": {
+        "name": "delete",
+        "start": 1.0,
+        "end": 3.0,
+        "depth": 0,
+        "count": 1
+      },
+      "expected_after_delete": {
+        "samples": [
+          {
+            "value": 3,
+            "time": 3.0
+          },
+          {
+            "value": 1,
+            "time": 1.0
+          }
+        ],
+        "children": {}
+      }
+    },
+    {
+      "name": "history_delete_reverse",
+      "path": [
+        "a"
+      ],
+      "tree": {
+        "samples": [
+          {
+            "value": 1,
+            "time": 1.0
+          },
+          {
+            "value": 2,
+            "time": 2.0
+          },
+          {
+            "value": 3,
+            "time": 3.0
+          }
+        ],
+        "children": {}
+      },
+      "queries": [
+        {
+          "name": "before",
+          "start": null,
+          "end": null,
+          "depth": 0,
+          "count": null,
+          "expected": {
+            "samples": [
+              {
+                "value": 3,
+                "time": 3.0
+              },
+              {
+                "value": 2,
+                "time": 2.0
+              },
+              {
+                "value": 1,
+                "time": 1.0
+              }
+            ],
+            "children": {}
+          }
+        }
+      ],
+      "delete": {
+        "name": "delete",
+        "start": 3.0,
+        "end": 1.0,
+        "depth": 0,
+        "count": null
+      },
+      "expected_after_delete": {
+        "samples": [
+          {
+            "value": 3,
+            "time": 3.0
+          }
+        ],
+        "children": {}
+      }
+    }
+  ]
+}

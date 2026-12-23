@@ -84,6 +84,14 @@ impl SampleTree {
         Some(node)
     }
 
+    pub fn existing_node_mut(&mut self, path: &Path) -> Option<&mut SampleTree> {
+        let mut node = self;
+        for component in path.iter() {
+            node = node.children.get_mut(&normalize_name(component))?;
+        }
+        Some(node)
+    }
+
     pub fn find_or_create_node_mut(&mut self, path: &Path) -> &mut SampleTree {
         let mut node = self;
         for component in path.iter() {
