@@ -23,15 +23,15 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Java binary codec and `InMemoryStorage` live TCP interoperability in both directions, including 6,000-sample split responses
 - Java observable-storage interoperability in both directions, including independent subscribers, rule isolation, response/update demultiplexing and no initial/deletion updates
 - Java host-generation restarts on the same port with persistent Rust storage clients, pipelining and subscription restoration through `on_open`
-- Rust Criterion benchmarks and a matched Python/Java/Rust benchmark runner
+- Rust Criterion benchmarks and a matched Python/Java/Swift/Rust benchmark runner
 - Ruff linting for the Python conformance tools
 
 ## Partially implemented
 
 - **Replaceable layers:** the architecture supports them, but Binary/TCP is currently the only complete executable stack proof.
-- **Performance validation:** local Rust and matched Python/Java/Rust results exist; broader workloads, hardware and Swift comparisons are still missing.
+- **Performance validation:** local Rust and matched Python/Java/Swift/Rust results exist; broader workloads, hardware and cross-direction comparisons are still missing. Swift teardown measurements include the reference socket's 50 ms poll overhead.
 - **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and independent single-file/two-segment persistent directories with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
-- **Interoperability:** Python and Java are executable in CI. Python covers bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java covers binary vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects and matched benchmarks; the pinned Java reference has no `FileStorage`. The persistent binary layout has exact Python/Swift vectors but no executable Swift runner yet.
+- **Interoperability:** Python and Java are executable in CI. Python covers bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java covers binary vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects and matched benchmarks; the pinned Java reference has no `FileStorage`. The persistent binary layout has exact Python/Swift vectors. A matched Swift benchmark runs in CI, but no executable Swift interoperability suite exists yet.
 - **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. The size limit is soft across one millisecond. Text/custom formats, alternative naming, multi-process access, multi-segment transactions and power-loss durability are not implemented. Required corrupt segments return errors; unaffected corrupt segments are not read.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots and deletion updates are not added automatically; they are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
 - **Reconnecting:** the opt-in wrapper supports serialized and pipelined adapters, but sends are asynchronous and retries are at least once rather than exactly once. Subscription and other server-side state must be recreated with `on_open`; it is not restored implicitly. See [the reconnecting guide](reconnecting.md).
@@ -42,7 +42,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Nodes and composition
 - Additional transports such as UDP and WebSocket
 - Custom persistent storage formats and alternative directory naming
-- Swift interoperability and benchmark runners
+- Swift interoperability runners
 - Production hardening, deployment guidance and a stable compatibility release
 
 ## Current practical assessment
