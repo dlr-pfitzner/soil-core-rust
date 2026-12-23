@@ -2,65 +2,10 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use thiserror::Error;
-
-use crate::tree::compare_timestamps;
+use crate::components::{Provider, Receiver, Storage};
+use crate::data::compare_timestamps;
+use crate::storage::{Query, StorageError};
 use crate::{Path, Sample, SampleTree, Timestamp};
-
-#[derive(Debug, Error, Clone, Copy, Eq, PartialEq)]
-pub enum StorageError {
-    #[error("storage lock is poisoned")]
-    Poisoned,
-}
-
-#[derive(Clone, Debug)]
-pub struct Query {
-    pub path: Path,
-    pub start: Option<Timestamp>,
-    pub end: Option<Timestamp>,
-    pub depth: Option<u64>,
-    pub count: Option<u64>,
-}
-
-impl Query {
-    pub fn new(path: Path) -> Self {
-        Self {
-            path,
-            start: None,
-            end: None,
-            depth: None,
-            count: None,
-        }
-    }
-
-    pub fn with_range(mut self, start: Option<Timestamp>, end: Option<Timestamp>) -> Self {
-        self.start = start;
-        self.end = end;
-        self
-    }
-
-    pub fn with_depth(mut self, depth: Option<u64>) -> Self {
-        self.depth = depth;
-        self
-    }
-
-    pub fn with_count(mut self, count: Option<u64>) -> Self {
-        self.count = count;
-        self
-    }
-}
-
-pub trait Receiver {
-    fn accept(&self, tree: &SampleTree, path: &Path) -> Result<(), StorageError>;
-}
-
-pub trait Provider {
-    fn read(&self, query: &Query) -> Result<SampleTree, StorageError>;
-}
-
-pub trait Storage: Receiver + Provider {
-    fn delete(&self, query: &Query) -> Result<(), StorageError>;
-}
 
 pub struct SharedStorage<const HISTORY: bool> {
     core: RwLock<StorageCore>,
@@ -326,9 +271,9 @@ fn in_interval(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{
-        CurrentStateStorage, MemoryStorage, Provider, Query, Receiver, Storage, select_samples,
-    };
+    use super::{CurrentStateStorage, MemoryStorage, select_samples};
+    use crate::components::{Provider, Receiver, Storage};
+    use crate::storage::Query;
     use crate::{Path, Sample, SampleTree, Timestamp, Value};
 
     fn time(seconds: i64) -> Timestamp {

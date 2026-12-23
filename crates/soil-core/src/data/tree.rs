@@ -1,8 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use crate::path::{Path, normalize_name};
-use crate::{Timestamp, Value};
+use crate::data::{Path, Timestamp, Value, normalize_name};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {

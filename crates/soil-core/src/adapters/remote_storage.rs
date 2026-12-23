@@ -1,97 +1,14 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use thiserror::Error;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::storage::{Provider, Query, Receiver, SharedStorage, Storage, StorageError, read_node};
-use crate::transport::{MessageConnection, TransportError};
+use crate::adapters::query::apply_query;
+use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
+use crate::messaging::MessageConnection;
+use crate::storage::{Query, read_node};
 use crate::{Message, MessageType, Path, SampleTree};
-
-#[derive(Debug, Error)]
-pub enum ComponentError {
-    #[error(transparent)]
-    Transport(#[from] TransportError),
-    #[error(transparent)]
-    Storage(#[from] StorageError),
-}
-
-#[async_trait]
-pub trait AsyncReceiver: Send + Sync {
-    async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError>;
-}
-
-#[async_trait]
-pub trait AsyncProvider: Send + Sync {
-    async fn read(&self, query: Query) -> Result<SampleTree, ComponentError>;
-}
-
-#[async_trait]
-pub trait AsyncStorage: AsyncReceiver + AsyncProvider {
-    async fn delete(&self, query: Query) -> Result<(), ComponentError>;
-}
-
-#[async_trait]
-impl<const HISTORY: bool> AsyncReceiver for SharedStorage<HISTORY> {
-    async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
-        Receiver::accept(self, &tree, &path)?;
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl<const HISTORY: bool> AsyncProvider for SharedStorage<HISTORY> {
-    async fn read(&self, query: Query) -> Result<SampleTree, ComponentError> {
-        Ok(Provider::read(self, &query)?)
-    }
-}
-
-#[async_trait]
-impl<const HISTORY: bool> AsyncStorage for SharedStorage<HISTORY> {
-    async fn delete(&self, query: Query) -> Result<(), ComponentError> {
-        Storage::delete(self, &query)?;
-        Ok(())
-    }
-}
-
-pub struct HostedStorage {
-    storage: Arc<dyn AsyncStorage>,
-    connection: Box<dyn MessageConnection>,
-}
-
-impl HostedStorage {
-    pub fn new(storage: Arc<dyn AsyncStorage>, connection: Box<dyn MessageConnection>) -> Self {
-        Self {
-            storage,
-            connection,
-        }
-    }
-
-    pub async fn run(&mut self) -> Result<(), ComponentError> {
-        while let Some(message) = self.connection.receive().await? {
-            match message.message_type {
-                MessageType::Data => {
-                    self.storage.accept(message.data, message.path).await?;
-                }
-                MessageType::Request => {
-                    let query = query_from_message(&message);
-                    let data = self.storage.read(query).await?;
-                    let mut response = Message::data(message.path, data);
-                    response.id = message.id;
-                    response.count = Some(1);
-                    self.connection.send(&response).await?;
-                }
-                MessageType::Deletion => {
-                    self.storage.delete(query_from_message(&message)).await?;
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-}
 
 pub struct RemoteStorage {
     inner: Mutex<RemoteInner>,
@@ -160,20 +77,6 @@ impl AsyncStorage for RemoteStorage {
     }
 }
 
-fn query_from_message(message: &Message) -> Query {
-    Query::new(message.path.clone())
-        .with_range(message.time, message.end)
-        .with_depth(message.depth)
-        .with_count(message.count)
-}
-
-fn apply_query(message: &mut Message, query: &Query) {
-    message.time = query.start;
-    message.end = query.end;
-    message.depth = query.depth;
-    message.count = query.count;
-}
-
 async fn read_remote(inner: &mut RemoteInner, query: Query) -> Result<SampleTree, ComponentError> {
     let id = inner.next_id;
     inner.next_id = if inner.next_id == i64::MAX {
@@ -232,7 +135,8 @@ mod tests {
     use async_trait::async_trait;
     use tokio::net::{TcpListener, TcpStream};
 
-    use super::{HostedStorage, RemoteStorage};
+    use super::RemoteStorage;
+    use crate::adapters::HostedStorage;
     use crate::storage::{MemoryStorage, Query};
     use crate::transport::{BinaryTcpConnection, MessageConnection, TransportError};
     use crate::{Message, MessageType, Path, SampleTree, Timestamp, Value};

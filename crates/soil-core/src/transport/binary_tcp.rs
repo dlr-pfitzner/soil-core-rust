@@ -2,33 +2,14 @@ use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::Message;
-use crate::encoding::{BinaryEncoding, DecodeError, EncodeError, MessageEncoding};
-use crate::framing::{FrameError, SyncByteLengthFraming};
-
-#[derive(Debug, Error)]
-pub enum TransportError {
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Encode(#[from] EncodeError),
-    #[error(transparent)]
-    Decode(#[from] DecodeError),
-    #[error(transparent)]
-    Frame(#[from] FrameError),
-    #[error("connection closed in the middle of a frame")]
-    UnexpectedEof,
-}
-
-#[async_trait]
-pub trait MessageConnection: Send {
-    async fn send(&mut self, message: &Message) -> Result<(), TransportError>;
-    async fn receive(&mut self) -> Result<Option<Message>, TransportError>;
-}
+use crate::encoding::{BinaryEncoding, MessageEncoding};
+use crate::framing::SyncByteLengthFraming;
+use crate::messaging::MessageConnection;
+use crate::transport::TransportError;
 
 pub struct BinaryTcpConnection {
     stream: TcpStream,

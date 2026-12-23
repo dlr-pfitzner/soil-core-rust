@@ -1,10 +1,8 @@
 use bytes::{BufMut, Bytes, BytesMut};
 use thiserror::Error;
 
-use crate::message::{Message, MessageType};
-use crate::path::{Path, normalize_name};
-use crate::timestamp::TimestampError;
-use crate::tree::compare_timestamps;
+use crate::data::{Path, TimestampError, compare_timestamps, normalize_name};
+use crate::messaging::{Message, MessageType};
 use crate::{Sample, SampleTree, Timestamp, Value, ValueType};
 
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
