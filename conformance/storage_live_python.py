@@ -5,6 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+LARGE_SAMPLES = 6000
+LARGE_CHUNK = 128
+
 
 def scenario_tree():
     from soil.data import Sample, SampleTree, Timestamp, Value
@@ -15,6 +18,20 @@ def scenario_tree():
     return SampleTree(
         [Sample(Value(10), time(1)), Sample(Value(20), time(2))],
         {"child": SampleTree.ofValue(Value(30), time(3))},
+    )
+
+
+def large_chunk(start, end):
+    from soil.data import Sample, SampleTree, Timestamp, Value
+
+    return SampleTree(
+        [
+            Sample(
+                Value(index),
+                Timestamp.fromTimeIntervalSince1970(1_700_000_000 + index),
+            )
+            for index in range(start, end)
+        ]
     )
 
 
@@ -32,6 +49,13 @@ def tree_data(tree):
         "children": {
             name: tree_data(child) for name, child in tree.children.items()
         },
+    }
+
+
+def large_summary(tree):
+    return {
+        "count": tree.totalNumberOfSamples,
+        "values": [sample.value.value for sample in tree.samples],
     }
 
 
@@ -53,7 +77,7 @@ def expected_result():
     )
 
 
-async def connect(port):
+async def connect(port, timeout=2):
     from soil.adapters import RemoteStorage
     from soil.encoding.binary import BinaryEncoding
     from soil.framing import SyncByteLengthFraming
@@ -63,7 +87,7 @@ async def connect(port):
     connection = await (
         await socket.apply(SyncByteLengthFraming())
     ).apply(BinaryEncoding())
-    remote = await RemoteStorage.create(connection, requestTimeout=2)
+    remote = await RemoteStorage.create(connection, requestTimeout=timeout)
     return socket, connection, remote
 
 
@@ -84,13 +108,33 @@ async def run_python_client(port):
         await socket.close()
 
 
-def run_rust_client(binary, port):
+async def run_python_large_client(port):
+    from soil.data import Path
+
+    socket, connection, remote = await connect(port, timeout=5)
+    try:
+        path = Path.of("interop-large")
+        for start in range(0, LARGE_SAMPLES, LARGE_CHUNK):
+            await remote.accept(
+                large_chunk(start, min(start + LARGE_CHUNK, LARGE_SAMPLES)), path
+            ).wait()
+        first = await remote.tree(path)
+        await remote.delete(path).wait()
+        second = await remote.tree(path)
+        return large_summary(first), second.totalNumberOfSamples
+    finally:
+        await remote.close()
+        await connection.close()
+        await socket.close()
+
+
+def run_rust_client(binary, port, command="client"):
     return subprocess.run(
-        [str(binary), "client", f"127.0.0.1:{port}"],
+        [str(binary), command, f"127.0.0.1:{port}"],
         check=False,
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=30,
     )
 
 
@@ -109,7 +153,21 @@ def check_result(actual):
         raise AssertionError(f"result mismatch\nactual: {actual}\nexpected: {expected}")
 
 
-async def rust_server(binary):
+def check_large_result(actual):
+    summary, deleted = actual
+    values = summary["values"]
+    if (
+        summary["count"] != LARGE_SAMPLES
+        or sorted(values) != list(range(LARGE_SAMPLES))
+        or deleted != 0
+    ):
+        raise AssertionError(
+            f"large result mismatch: count={summary['count']}, "
+            f"values={len(values)}, deleted={deleted}"
+        )
+
+
+async def rust_server(binary, large=False):
     process = subprocess.Popen(
         [str(binary), "serve", "127.0.0.1:0"],
         stdout=subprocess.PIPE,
@@ -121,12 +179,17 @@ async def rust_server(binary):
         if not address:
             raise AssertionError(f"Rust server did not start: {process.stderr.read()}")
         port = int(address.rsplit(":", 1)[1])
-        result = await run_python_client(port)
-        check_result(result)
+        if large:
+            result = await run_python_large_client(port)
+            check_large_result(result)
+        else:
+            result = await run_python_client(port)
+            check_result(result)
         process.wait(timeout=5)
         if process.returncode != 0:
             raise AssertionError(f"Rust server failed: {process.stderr.read()}")
-        print("ok Rust HostedStorage / Python RemoteStorage")
+        suffix = " (large split response)" if large else ""
+        print(f"ok Rust HostedStorage / Python RemoteStorage{suffix}")
     finally:
         if process.poll() is None:
             process.terminate()
@@ -148,7 +211,7 @@ async def python_server(binary):
         connection = await (
             await stream.apply(SyncByteLengthFraming())
         ).apply(BinaryEncoding())
-        hosted = await HostedStorage.create(storage, connection)
+        hosted = await HostedStorage.create(storage, connection, samplesPerMessage=64)
         connections.append((stream, connection, hosted))
 
     server.onConnection(handle)
@@ -159,6 +222,12 @@ async def python_server(binary):
         result = await asyncio.to_thread(run_rust_client, binary, port)
         check_result(parse_rust_result(result))
         print("ok Python HostedStorage / Rust RemoteStorage")
+
+        result = await asyncio.to_thread(
+            run_rust_client, binary, port, "large-client"
+        )
+        check_large_result(parse_rust_result(result))
+        print("ok Python HostedStorage / Rust RemoteStorage (large split response)")
     finally:
         await server.stop()
         for stream, connection, hosted in connections:
@@ -178,6 +247,7 @@ async def main():
         sys.path.insert(0, str(args.python_core / "src"))
     if args.mode in ("all", "rust-server"):
         await rust_server(args.rust_binary)
+        await rust_server(args.rust_binary, large=True)
     if args.mode in ("all", "python-server"):
         await python_server(args.rust_binary)
 

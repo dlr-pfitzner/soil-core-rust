@@ -1,16 +1,38 @@
-pub mod component;
+pub mod adapters;
+pub mod components;
+pub mod data;
 pub mod encoding;
 pub mod framing;
-pub mod message;
-pub mod path;
+pub mod messaging;
 pub mod storage;
-pub mod timestamp;
 pub mod transport;
-pub mod tree;
-pub mod value;
 
-pub use message::{Message, MessageType};
-pub use path::Path;
-pub use timestamp::Timestamp;
-pub use tree::{Sample, SampleTree};
-pub use value::{Value, ValueType};
+pub use data::{Path, Sample, SampleTree, Timestamp, Value, ValueType};
+pub use messaging::{Message, MessageType};
+
+pub mod component {
+    pub use crate::adapters::{HostedStorage, RemoteStorage};
+    pub use crate::components::{
+        AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, Provider, Receiver, Storage,
+    };
+}
+
+pub mod message {
+    pub use crate::messaging::{Message, MessageType};
+}
+
+pub mod path {
+    pub use crate::data::Path;
+}
+
+pub mod timestamp {
+    pub use crate::data::{Timestamp, TimestampError};
+}
+
+pub mod tree {
+    pub use crate::data::{Sample, SampleTree};
+}
+
+pub mod value {
+    pub use crate::data::{Value, ValueType};
+}

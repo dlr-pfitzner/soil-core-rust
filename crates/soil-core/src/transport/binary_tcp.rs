@@ -2,33 +2,14 @@ use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::Message;
-use crate::encoding::{BinaryEncoding, DecodeError, EncodeError, MessageEncoding};
-use crate::framing::{FrameError, SyncByteLengthFraming};
-
-#[derive(Debug, Error)]
-pub enum TransportError {
-    #[error(transparent)]
-    Io(#[from] std::io::Error),
-    #[error(transparent)]
-    Encode(#[from] EncodeError),
-    #[error(transparent)]
-    Decode(#[from] DecodeError),
-    #[error(transparent)]
-    Frame(#[from] FrameError),
-    #[error("connection closed in the middle of a frame")]
-    UnexpectedEof,
-}
-
-#[async_trait]
-pub trait MessageConnection: Send {
-    async fn send(&mut self, message: &Message) -> Result<(), TransportError>;
-    async fn receive(&mut self) -> Result<Option<Message>, TransportError>;
-}
+use crate::encoding::{BinaryEncoding, MessageEncoding};
+use crate::framing::SyncByteLengthFraming;
+use crate::messaging::{MessageConnection, plan_response};
+use crate::transport::TransportError;
 
 pub struct BinaryTcpConnection {
     stream: TcpStream,
@@ -39,7 +20,11 @@ pub struct BinaryTcpConnection {
 
 impl BinaryTcpConnection {
     pub fn new(stream: TcpStream) -> Self {
-        Self::with_layers(
+        Self::try_new(stream).expect("failed to configure TCP connection")
+    }
+
+    pub fn try_new(stream: TcpStream) -> Result<Self, TransportError> {
+        Self::try_with_layers(
             stream,
             SyncByteLengthFraming::default(),
             BinaryEncoding::default(),
@@ -51,16 +36,47 @@ impl BinaryTcpConnection {
         framing: SyncByteLengthFraming,
         encoding: BinaryEncoding,
     ) -> Self {
-        Self {
+        Self::try_with_layers(stream, framing, encoding)
+            .expect("failed to configure TCP connection")
+    }
+
+    pub fn try_with_layers(
+        stream: TcpStream,
+        framing: SyncByteLengthFraming,
+        encoding: BinaryEncoding,
+    ) -> Result<Self, TransportError> {
+        stream.set_nodelay(true)?;
+        Ok(Self {
             stream,
             framing,
             encoding,
             pending_frames: VecDeque::new(),
-        }
+        })
     }
 
     pub async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
         let encoded = self.encoding.encode(message)?;
+        self.send_encoded(encoded).await
+    }
+
+    pub async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
+        let maximum = self.framing.max_payload_length();
+        let encoded = self.encoding.encode(message)?;
+        if encoded.len() <= maximum {
+            self.send_encoded(encoded).await?;
+            return Ok(());
+        }
+        drop(encoded);
+
+        let plan = plan_response(message, &self.encoding, maximum)?;
+        for chunk in &plan.chunks {
+            let outgoing = plan.message(chunk);
+            self.send(&outgoing).await?;
+        }
+        Ok(())
+    }
+
+    async fn send_encoded(&mut self, encoded: Bytes) -> Result<(), TransportError> {
         let frame = self.framing.encode_frame(&encoded)?;
         self.stream.write_all(&frame).await?;
         self.stream.flush().await?;
@@ -99,6 +115,10 @@ impl MessageConnection for BinaryTcpConnection {
     async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
         BinaryTcpConnection::receive(self).await
     }
+
+    async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
+        BinaryTcpConnection::send_response(self, message).await
+    }
 }
 
 #[cfg(test)]
@@ -109,6 +129,18 @@ mod tests {
 
     use super::BinaryTcpConnection;
     use crate::{Message, Path, Sample, SampleTree, Timestamp, Value};
+
+    #[tokio::test]
+    async fn enables_nodelay() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stream = TcpStream::connect(address).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let connection = BinaryTcpConnection::new(stream);
+        assert!(connection.stream.nodelay().unwrap());
+        drop(connection);
+        drop(server);
+    }
 
     #[tokio::test]
     async fn round_trips_messages_over_loopback() {

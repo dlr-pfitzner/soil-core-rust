@@ -37,6 +37,10 @@ impl SyncByteLengthFraming {
         })
     }
 
+    pub fn max_payload_length(&self) -> usize {
+        self.max_payload_length
+    }
+
     pub fn encode_frame(&self, payload: &[u8]) -> Result<Bytes, FrameError> {
         if payload.len() > self.max_payload_length {
             return Err(FrameError::PayloadTooLarge {

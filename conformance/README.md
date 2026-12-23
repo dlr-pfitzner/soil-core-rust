@@ -48,7 +48,7 @@ Use `--generate` instead of `--check` only for a deliberate vector update. Curre
 
 ## Live storage interoperability
 
-`storage_live_python.py` runs the same write/read/delete scenario over real loopback TCP connections in both directions. It compares returned samples while allowing implementation-specific empty-node preservation.
+`storage_live_python.py` runs write/read/delete scenarios over real loopback TCP connections in both directions. It compares returned samples while allowing implementation-specific empty-node preservation. The large scenario transfers 6,000 samples, chunks independent writes to 128 samples and verifies split responses in both directions. The Python host uses `samplesPerMessage=64` to exercise collection of many response chunks.
 
 ```bash
 cargo build --bin soil-storage-node
@@ -66,5 +66,4 @@ The modes `rust-server` and `python-server` can also be run independently. CI ex
 - JSON and Compact JSON vectors
 - Invalid and non-canonical inputs with expected acceptance or rejection
 - Java and Swift runners
-- Live TCP interoperability in both directions
-- Split responses, subscriptions and reconnect lifecycle cases
+- Subscriptions and reconnect lifecycle cases

@@ -3,15 +3,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
-use soil_core::component::HostedStorage;
-use soil_core::component::RemoteStorage;
+use soil_core::adapters::{HostedStorage, RemoteStorage};
 use soil_core::storage::{MemoryStorage, Query};
 use soil_core::transport::BinaryTcpConnection;
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
 
+const LARGE_SAMPLES: i64 = 6000;
+const LARGE_CHUNK: i64 = 128;
+
 fn time(seconds: f64) -> Timestamp {
     Timestamp::from_unix_seconds(seconds).unwrap()
+}
+
+fn large_samples(start: i64, end: i64) -> Vec<Sample> {
+    (start..end)
+        .map(|index| {
+            Sample::new(
+                Value::Integer(index),
+                Some(time(1_700_000_000.0 + index as f64)),
+            )
+        })
+        .collect()
 }
 
 fn scenario_tree() -> SampleTree {
@@ -57,6 +70,15 @@ fn tree_json(tree: &SampleTree) -> JsonValue {
     json!({"samples": samples, "children": children})
 }
 
+fn large_summary(tree: &SampleTree) -> JsonValue {
+    let values = tree
+        .samples
+        .iter()
+        .map(|sample| value_json(&sample.value))
+        .collect::<Vec<_>>();
+    json!({"count": tree.total_samples(), "values": values})
+}
+
 async fn serve(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(address).await?;
     println!("{}", listener.local_addr()?);
@@ -84,6 +106,30 @@ async fn client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn large_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let stream = TcpStream::connect(address).await?;
+    let remote = RemoteStorage::new(
+        Box::new(BinaryTcpConnection::new(stream)),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    let path = Path::from(["interop-large"]);
+    for start in (0..LARGE_SAMPLES).step_by(LARGE_CHUNK as usize) {
+        let end = (start + LARGE_CHUNK).min(LARGE_SAMPLES);
+        let tree = SampleTree {
+            samples: large_samples(start, end),
+            children: BTreeMap::new(),
+        };
+        remote.accept(tree, path.clone()).await?;
+    }
+    let result = remote.read(Query::new(path.clone())).await?;
+    println!("{}", large_summary(&result));
+    remote.delete(Query::new(path.clone())).await?;
+    let result = remote.read(Query::new(path)).await?;
+    println!("{}", result.total_samples());
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -92,6 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match command.as_str() {
         "serve" => serve(&address).await,
         "client" => client(&address).await,
-        _ => Err("usage: soil-storage-node serve|client <address>".into()),
+        "large-client" => large_client(&address).await,
+        _ => Err("usage: soil-storage-node serve|client|large-client <address>".into()),
     }
 }
