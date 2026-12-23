@@ -1,3 +1,4 @@
+pub mod component;
 pub mod encoding;
 pub mod framing;
 pub mod message;
