@@ -3,6 +3,8 @@ mod receiver;
 mod sequential;
 
 #[cfg(test)]
+mod response_tests;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;

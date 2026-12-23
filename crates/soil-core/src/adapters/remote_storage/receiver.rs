@@ -52,11 +52,12 @@ impl PendingRequest {
         self.result.merge_at_path(&message.data, &message.path);
         self.received += 1;
         self.last_activity = Instant::now();
-        let count = message.count.unwrap_or(1);
-        self.expected = Some(
-            self.expected
-                .map_or(count, |current: u64| current.max(count)),
-        );
+        if let Some(count) = message.count {
+            self.expected = Some(
+                self.expected
+                    .map_or(count, |current: u64| current.max(count)),
+            );
+        }
         self.expected
             .is_some_and(|count| self.received >= count.max(1))
     }

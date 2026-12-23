@@ -99,8 +99,9 @@ async fn read_remote(
         }
         result.merge_at_path(&message.data, &message.path);
         received += 1;
-        let count = message.count.unwrap_or(1);
-        expected = Some(expected.map_or(count, |current: u64| current.max(count)));
+        if let Some(count) = message.count {
+            expected = Some(expected.map_or(count, |current: u64| current.max(count)));
+        }
         if expected.is_some_and(|count| received >= count.max(1)) {
             break;
         }
