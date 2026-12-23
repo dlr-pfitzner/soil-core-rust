@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 use async_trait::async_trait;
 use tokio::sync::{Notify, mpsc};
 
-use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
+use crate::components::roles::distribute_filtered;
+use crate::components::{
+    AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError,
+};
 use crate::storage::Query;
 use crate::subscriptions::{SubscriptionTree, contained_tree};
 use crate::{Path, SampleTree};
@@ -25,9 +28,15 @@ struct Subscriber {
     notify: Arc<Notify>,
 }
 
+struct RoleClient {
+    rules: SubscriptionTree,
+    receiver: Option<Arc<dyn AsyncReceiver>>,
+}
+
 pub struct ObservableStorage {
     storage: Arc<dyn AsyncStorage>,
     subscribers: StdMutex<HashMap<u64, Subscriber>>,
+    client: StdMutex<RoleClient>,
     next_id: AtomicU64,
 }
 
@@ -43,6 +52,10 @@ impl ObservableStorage {
         Self {
             storage,
             subscribers: StdMutex::new(HashMap::new()),
+            client: StdMutex::new(RoleClient {
+                rules: SubscriptionTree::new(),
+                receiver: None,
+            }),
             next_id: AtomicU64::new(1),
         }
     }
@@ -83,19 +96,25 @@ impl ObservableStorage {
         if tree.total_samples() == 0 {
             return Ok(());
         }
-        let update = if self
+        let has_subscribers = !self
             .subscribers
             .lock()
             .expect("subscription lock poisoned")
-            .is_empty()
-        {
-            None
-        } else {
+            .is_empty();
+        let has_role_receiver = self
+            .client
+            .lock()
+            .expect("client lock poisoned")
+            .receiver
+            .is_some();
+        let update = if has_subscribers || has_role_receiver {
             Some((tree.clone(), path.clone()))
+        } else {
+            None
         };
         self.storage.accept(tree, path).await?;
         if let Some((tree, path)) = update {
-            self.publish(&tree, &path);
+            self.publish(&tree, &path).await?;
         }
         Ok(())
     }
@@ -108,31 +127,51 @@ impl ObservableStorage {
         self.storage.delete(query).await
     }
 
-    fn publish(&self, tree: &SampleTree, path: &Path) {
-        let mut subscribers = self.subscribers.lock().expect("subscription lock poisoned");
-        let mut removed = Vec::new();
-        for (id, subscriber) in subscribers.iter_mut() {
-            let Some(reduced) = subscriber.rules.reduce(tree, path) else {
-                continue;
-            };
-            let (subpath, subtree) = contained_tree(reduced);
-            let mut update_path = path.clone();
-            for component in subpath.iter() {
-                update_path.push(component);
+    async fn publish(&self, tree: &SampleTree, path: &Path) -> Result<(), ComponentError> {
+        {
+            let mut subscribers = self.subscribers.lock().expect("subscription lock poisoned");
+            let mut removed = Vec::new();
+            for (id, subscriber) in subscribers.iter_mut() {
+                let Some(reduced) = subscriber.rules.reduce(tree, path) else {
+                    continue;
+                };
+                let (subpath, subtree) = contained_tree(reduced);
+                let mut update_path = path.clone();
+                for component in subpath.iter() {
+                    update_path.push(component);
+                }
+                let update = SubscriptionUpdate {
+                    tree: subtree,
+                    path: update_path,
+                };
+                if subscriber.sender.try_send(update).is_err() {
+                    subscriber.closed.store(true, Ordering::Release);
+                    subscriber.notify.notify_one();
+                    removed.push(*id);
+                }
             }
-            let update = SubscriptionUpdate {
-                tree: subtree,
-                path: update_path,
-            };
-            if subscriber.sender.try_send(update).is_err() {
-                subscriber.closed.store(true, Ordering::Release);
-                subscriber.notify.notify_one();
-                removed.push(*id);
+            for id in removed {
+                subscribers.remove(&id);
             }
         }
-        for id in removed {
-            subscribers.remove(&id);
+        let client_update = {
+            let client = self.client.lock().expect("client lock poisoned");
+            let Some(receiver) = client.receiver.clone() else {
+                return Ok(());
+            };
+            client.rules.reduce(tree, path).map(|reduced| {
+                let (subpath, subtree) = contained_tree(reduced);
+                let mut update_path = path.clone();
+                for component in subpath.iter() {
+                    update_path.push(component);
+                }
+                (receiver, subtree, update_path)
+            })
+        };
+        if let Some((receiver, subtree, update_path)) = client_update {
+            receiver.accept(subtree, update_path).await?;
         }
+        Ok(())
     }
 }
 
@@ -206,6 +245,72 @@ impl AsyncProvider for ObservableStorage {
 impl AsyncStorage for ObservableStorage {
     async fn delete(&self, query: Query) -> Result<(), ComponentError> {
         ObservableStorage::delete(self, query).await
+    }
+}
+
+#[async_trait]
+impl AsyncDistributor for ObservableStorage {
+    fn set_receiver(&self, receiver: Option<Arc<dyn AsyncReceiver>>) -> Result<(), ComponentError> {
+        self.client.lock().expect("client lock poisoned").receiver = receiver;
+        Ok(())
+    }
+
+    fn receiver(&self) -> Option<Arc<dyn AsyncReceiver>> {
+        self.client
+            .lock()
+            .expect("client lock poisoned")
+            .receiver
+            .clone()
+    }
+
+    async fn distribute(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
+        distribute_filtered(self, tree, path).await
+    }
+}
+
+#[async_trait]
+impl AsyncObservable for ObservableStorage {
+    async fn include(&self, path: Path, depth: Option<u64>) -> Result<(), ComponentError> {
+        self.client
+            .lock()
+            .expect("client lock poisoned")
+            .rules
+            .include(&path, depth);
+        Ok(())
+    }
+
+    async fn exclude(&self, path: Path, depth: Option<u64>) -> Result<(), ComponentError> {
+        self.client
+            .lock()
+            .expect("client lock poisoned")
+            .rules
+            .exclude(&path, depth);
+        Ok(())
+    }
+
+    async fn delete_rules(&self, path: Path, depth: Option<u64>) -> Result<(), ComponentError> {
+        self.client
+            .lock()
+            .expect("client lock poisoned")
+            .rules
+            .delete_rules(&path, depth);
+        Ok(())
+    }
+
+    fn is_subscribed(&self, path: &Path) -> bool {
+        self.client
+            .lock()
+            .expect("client lock poisoned")
+            .rules
+            .is_subscribed(path)
+    }
+
+    fn reduce(&self, tree: &SampleTree, path: &Path) -> Option<SampleTree> {
+        self.client
+            .lock()
+            .expect("client lock poisoned")
+            .rules
+            .reduce(tree, path)
     }
 }
 

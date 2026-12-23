@@ -16,8 +16,10 @@ pub mod component {
         HostedObservableStorage, HostedStorage, RemoteObservableStorage, RemoteStorage,
     };
     pub use crate::components::{
-        AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, ObservableStorage, Provider,
-        Receiver, Storage, SubscriberHandle, SubscriptionUpdate,
+        AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncRequester,
+        AsyncStorage, AsyncSubscriber, ComponentError, ComponentRoles, CompositeComponent,
+        ObservableStorage, Provider, ProviderNode, Receiver, ReceiverNode, Storage, StorageNode,
+        SubscriberHandle, SubscriptionUpdate,
     };
 }
 
