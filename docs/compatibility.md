@@ -1,0 +1,37 @@
+# Compatibility profile
+
+## Reference baselines
+
+| Reference | Commit |
+| --- | --- |
+| SOIL documentation | `81da5b845f754fe65ecea184920d5e6de50c5f12` |
+| Python core | `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d` |
+| Java core | `6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9` |
+| Swift core | `cf9d6bb829a82833543585f516d1a74b57c6890b` |
+
+The normative references are the SOIL documentation files for the data model, components, messages, connections, framing and encodings. Internal APIs and persistent file formats are implementation-specific unless a separate shared format is specified.
+
+## Implemented behavior
+
+- All SOIL value types: Null, Integer, Double, String, Data, Path, List and Map
+- Signed 64-bit integers and IEEE 754 64-bit doubles, including NaN and infinity for values
+- All six message types and all optional binary header fields
+- Microsecond timestamp storage with clamping to years 1 through 9999
+- Unicode NFC for path components, child names and map keys
+- Replacement of invalid UTF-8 with U+FFFD during decoding
+- Last occurrence wins for duplicate samples, children and map keys
+- Deterministic encoding through sorted samples, children and map entries
+- Rejection of unknown types, truncation, trailing bytes, impossible counts and excessive nesting
+- Configurable nesting limit, defaulting to 256
+- Sync-byte framing with a configurable sync sequence and payload limit up to 65,535 bytes
+
+## Limits and open compatibility work
+
+- Timestamps use microsecond integers internally and IEEE 754 seconds on the wire. Exact microsecond round trips are tested for contemporary dates. Very early and very distant dates can lose precision because of the wire representation; this needs an explicit compatibility decision before a stable release.
+- Binary decoding currently copies string data but slices binary `Data` values from the input `Bytes` without copying their payload.
+- JSON, Compact JSON and Protobuf are not implemented yet.
+- Component concurrency, subscriptions, response collection, reconnecting and capability limits are not complete yet.
+- Java and Swift interoperability runners are planned. The current executable cross-language check uses the pinned Python reference.
+- Criterion currently provides the Rust baseline. A shared cross-language benchmark runner is still planned.
+
+Every stable release must revisit this document and either implement or explicitly document each limit.
