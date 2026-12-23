@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from java_interop import JAVA_BENCHMARK_MAIN, JAVA_COMMIT, JavaRunner
+from swift_benchmark import SWIFT_COMMIT, measure_swift
 
 RESPONSE_SAMPLES_PER_MESSAGE = 5957
 
@@ -263,6 +264,11 @@ def run_java(config):
         runner.close()
 
 
+def run_swift(config):
+    configuration = "debug" if config.swift_debug else "release"
+    return measure_swift(config.swift_core, benchmark_arguments(config), configuration)
+
+
 def percentile(values, percent):
     ordered = sorted(values)
     rank = max(1, math.ceil(percent / 100.0 * len(ordered)))
@@ -299,7 +305,15 @@ def print_report(config, measurements):
                 f"p95={summary['p95'] / 1000.0:.3f} "
                 f"p99={summary['p99'] / 1000.0:.3f}"
             )
-        for left, right in (("python", "rust"), ("java", "rust"), ("python", "java")):
+        factor_pairs = (
+            ("python", "rust"),
+            ("java", "rust"),
+            ("swift", "rust"),
+            ("python", "java"),
+            ("python", "swift"),
+            ("java", "swift"),
+        )
+        for left, right in factor_pairs:
             if left not in measurements or right not in measurements:
                 continue
             left_summary = statistics_by_implementation[scenario][left]
@@ -317,6 +331,8 @@ def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--python-core", type=Path)
     parser.add_argument("--java-core", type=Path)
+    parser.add_argument("--swift-core", type=Path)
+    parser.add_argument("--swift-debug", action="store_true")
     parser.add_argument("--rust-binary", type=Path, required=True)
     parser.add_argument("--iterations", type=int, default=7)
     parser.add_argument("--warmup", type=int, default=2)
@@ -340,12 +356,18 @@ async def main():
         sys.path.insert(0, str(config.python_core / "src"))
     rust = await asyncio.to_thread(run_rust, config)
     python = await measure_python(config)
-    measurements = {"python": python, "rust": rust}
-    java_commit = None
+    java = None
+    swift = None
     if config.java_core:
         java = await asyncio.to_thread(run_java, config)
-        measurements = {"python": python, "java": java, "rust": rust}
-        java_commit = JAVA_COMMIT
+    if config.swift_core:
+        swift = await asyncio.to_thread(run_swift, config)
+    measurements = {"python": python}
+    if java is not None:
+        measurements["java"] = java
+    if swift is not None:
+        measurements["swift"] = swift
+    measurements["rust"] = rust
     statistics_by_implementation = print_report(config, measurements)
     if config.json_out:
         payload = {
@@ -359,8 +381,10 @@ async def main():
             "measurements_microseconds": measurements,
             "statistics_microseconds": statistics_by_implementation,
         }
-        if java_commit is not None:
-            payload["java_commit"] = java_commit
+        if config.java_core:
+            payload["java_commit"] = JAVA_COMMIT
+        if config.swift_core:
+            payload["swift_commit"] = SWIFT_COMMIT
         config.json_out.write_text(json.dumps(payload, indent=2) + "\n")
 
 

@@ -181,7 +181,7 @@ cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
 
-## Matched Python/Java/Rust benchmarks
+## Matched Python/Java/Swift/Rust benchmarks
 
 `crates/soil-core/benches/file_storage.rs` provides Criterion baselines for a 1,000-sample batch append, a single append, a full read and a backfill. Additional 256-byte segmented cases use timestamps one millisecond apart and compare batch/single append, full reads, a selective newest-100 read and segment-aware backfill. Temporary directory cleanup is kept outside the timed routine. Preliminary results and the trade-offs are recorded in `docs/benchmarks.md`:
 
@@ -195,20 +195,21 @@ cargo bench --bench file_storage
 cargo bench -p soil-core --bench file_storage_baseline
 ```
 
-`benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core, with optional pinned Java measurements through `--java-core`. All runners use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. At 6,000 samples, all three response strategies split the result into 5,957 + 43 samples near the 65,535-byte limit. A Rust unit test and the Java self-test keep this boundary synchronized with the runners; the Java self-test also checks request IDs, message counts and unchanged independent Data messages. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer.
+`benchmark_compare.py` runs identical scenarios against Rust and the pinned Python core, with optional pinned Java and Swift measurements through `--java-core` and `--swift-core`. All runners use the same paths, integer values, whole-second timestamps, write chunks and loopback TCP with `TCP_NODELAY`. Connection setup and teardown are included in every measurement. At 6,000 samples, all four response strategies split the result into 5,957 + 43 samples near the 65,535-byte limit. Rust unit tests and the Java/Swift self-tests keep this boundary synchronized with the runners; the self-tests also check request IDs, message counts and unchanged independent Data messages. The pinned Python API has no public nodelay setter, so the runner configures the socket through its existing writer. `SoilSocket` enables nodelay itself; the Swift runner uses a custom splitter instead of the reference splitter's one-sample-per-message behavior.
 
 ```bash
 cargo build --release --bin soil-benchmark
 python3 conformance/benchmark_compare.py \
   --python-core /path/to/soil-core-python \
   --java-core /path/to/soil-core-java \
+  --swift-core /path/to/soil-core-swift \
   --rust-binary target/release/soil-benchmark \
   --iterations 15 --warmup 3 \
   --small-devices 100 --large-samples 6000 \
   --json-out /tmp/soil-benchmark.json
 ```
 
-Java 21+ and Maven are required when `--java-core` is used; omitting it preserves the Python/Rust-only mode. The runner reports mean, p50, p95 and p99 using nearest-rank percentiles and prints pairwise time factors. `--json-out` preserves the raw measurements, statistics and Java reference commit. Rust pipelining is limited to 64 requests, while Python and Java start all 100 reads concurrently. The Java host serializes incoming messages and uses synchronous storage joins, so its results describe this harness rather than production Java concurrency. CI runs only small correctness smoke tests with one iteration and no performance thresholds.
+Java 21+ and Maven are required when `--java-core` is used; Swift 6.2+ is required when `--swift-core` is used. Omitting both preserves the Python/Rust-only mode, and `--swift-debug` selects a debug Swift build for a faster smoke test. The runner reports mean, p50, p95 and p99 using nearest-rank percentiles and prints pairwise time factors. `--json-out` preserves the raw measurements, statistics and optional Java/Swift reference commits. Rust pipelining is limited to 64 requests, while Python, Java and Swift start all 100 reads concurrently. The Java and Swift hosts serialize incoming messages and use synchronous storage, so their results describe these harnesses rather than production concurrency. Swift teardown can additionally include the reference socket's 50 ms poll interval. CI runs only small correctness smoke tests with one iteration and no performance thresholds.
 
 Run the Python linter with:
 
@@ -220,4 +221,4 @@ uv tool run ruff check conformance
 
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Swift runners
+- Swift interoperability runners

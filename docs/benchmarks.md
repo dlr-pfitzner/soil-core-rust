@@ -222,31 +222,43 @@ A later full Criterion run used the same environment and 100 measured samples pe
 
 The matched pipelined read workload is approximately **2.05× faster** than the serialized default (about 51% lower elapsed time). `RemoteStorage::new` remains serialized, so existing users do not implicitly pay the pipelining coordination cost. These are single-environment Rust loopback results, not cross-language claims.
 
-## Matched Python/Java/Rust results
+## Matched Python/Java/Swift/Rust results
 
-`conformance/benchmark_compare.py` runs the same five scenarios against each implementation with its own client and host over loopback TCP; these are not cross-direction measurements. The recorded run used Rust 1.100.1 in release mode, Python 3.12.14 with core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Temurin Java 21.0.13.1 with core commit `6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9`, and Linux 6.18.62 x86_64 on an Intel Xeon Platinum 8581C at 2.30 GHz. It used 15 measured iterations and 3 warmup iterations per scenario.
+`conformance/benchmark_compare.py` runs the same five scenarios against each implementation with its own client and host over loopback TCP; these are not cross-direction measurements. The recorded run used Rust 1.100.1 in release mode, Python 3.12.14 with core commit `3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d`, Temurin Java 21.0.13.1 with core commit `6f9a8c58af368121e0b4f2bdd3a96d84b579ffd9`, Swift 6.2.3 in release mode with core commit `cf9d6bb829a82833543585f516d1a74b57c6890b`, and Linux 6.18.62 x86_64 on an Intel Xeon Platinum 8581C at 2.30 GHz. It used 15 measured iterations and 3 warmup iterations per scenario.
 
-All three runners used identical paths, integer values, whole-second timestamps and write chunks, `TCP_NODELAY` on client and server sockets, and connection setup/teardown inside the measured region. At 6,000 samples, every response strategy produced two messages split into 5,957 + 43 samples, not 6,000 independent messages. Cells below show mean / p95 in milliseconds.
+All four runners used identical paths, integer values, whole-second timestamps and write chunks, `TCP_NODELAY` on client and server sockets, and connection setup/teardown inside the measured region. At 6,000 samples, every response strategy produced two messages split into 5,957 + 43 samples, not 6,000 independent messages. The Swift runner uses a custom splitter because the reference `DataMessageSplitter` emits one message per sample. Cells below show mean / p95 in milliseconds.
 
-| Scenario | Python mean / p95 | Java mean / p95 | Rust mean / p95 | Python/Rust mean | Java/Rust mean |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 100 small devices, sequential write/read | 37.360 / 46.256 ms | 54.328 / 71.304 ms | 5.277 / 5.704 ms | 7.08× | 10.29× |
-| 6,000 samples, chunked write and read | 148.024 / 163.537 ms | 12.502 / 14.543 ms | 4.263 / 5.042 ms | 34.72× | 2.93× |
-| Mixed 48 small devices and 6,000 large samples | 159.417 / 173.438 ms | 34.756 / 50.089 ms | 6.891 / 7.178 ms | 23.13× | 5.04× |
-| 100 sequential reads after identical writes | 36.308 / 42.596 ms | 42.662 / 48.826 ms | 5.012 / 5.278 ms | 7.24× | 8.51× |
-| 100 pipelined reads after identical writes | 33.405 / 43.823 ms | 18.551 / 36.705 ms | 1.673 / 2.075 ms | 19.96× | 11.09× |
+| Scenario | Python mean / p95 | Java mean / p95 | Swift mean / p95 | Rust mean / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 100 small devices, sequential write/read | 36.750 / 44.769 ms | 54.000 / 71.878 ms | 53.943 / 100.614 ms | 6.472 / 19.408 ms |
+| 6,000 samples, chunked write and read | 139.333 / 148.999 ms | 13.509 / 21.826 ms | 50.784 / 52.502 ms | 4.298 / 4.733 ms |
+| Mixed 48 small devices and 6,000 large samples | 164.502 / 182.382 ms | 34.071 / 45.471 ms | 50.654 / 50.826 ms | 6.631 / 7.012 ms |
+| 100 sequential reads after identical writes | 35.886 / 40.923 ms | 41.149 / 54.703 ms | 53.986 / 100.975 ms | 4.672 / 5.564 ms |
+| 100 pipelined reads after identical writes | 30.833 / 39.776 ms | 17.151 / 20.663 ms | 50.643 / 50.817 ms | 1.933 / 2.363 ms |
 
-A factor is the numerator implementation's elapsed time divided by the denominator implementation's elapsed time. Important comparability limits are:
+Mean elapsed-time factors against Rust are:
 
-- Rust pipelining is capped at 64 in-flight requests, while the Python and Java runners start all 100 reads concurrently.
+| Scenario | Python/Rust | Java/Rust | Swift/Rust |
+| --- | ---: | ---: | ---: |
+| 100 small devices, sequential write/read | 5.68× | 8.34× | 8.34× |
+| 6,000 samples, chunked write and read | 32.41× | 3.14× | 11.81× |
+| Mixed 48 small devices and 6,000 large samples | 24.81× | 5.14× | 7.64× |
+| 100 sequential reads after identical writes | 7.68× | 8.81× | 11.55× |
+| 100 pipelined reads after identical writes | 15.95× | 8.87× | 26.19× |
+
+Important comparability limits are:
+
+- Rust pipelining is capped at 64 in-flight requests, while the Python, Java and Swift runners start all 100 reads concurrently.
 - The Java test host serializes incoming messages and uses synchronous storage joins. This is harness behavior, not a statement about production Java concurrency.
-- Actor models, storage algorithms, response collection, connection lifecycle, JIT warmup and hardware all affect the results.
+- The Swift test host also serializes incoming messages and uses `InMemorySynchronousStorage`; the production Swift `HostedStorage` explicitly processes messages concurrently.
+- The pinned Swift `SystemSocket` uses a 50 ms poll interval. `TcpServer.stop()` can therefore add approximately 50 ms, occasionally 100 ms, to every measured iteration and mask small-workload differences. These values include real test-harness teardown overhead, not just SOIL message processing.
+- Actor models, storage algorithms, response collection, connection lifecycle, compiler optimizations and hardware all affect the results.
 
-These are preliminary single-environment measurements, not a universal language ranking. The raw data can be regenerated with `--json-out`; CI runs only a correctness smoke test and has no performance-ratio threshold.
+These are preliminary single-environment measurements, not a universal language ranking. The raw data can be regenerated with `--json-out`; CI runs only correctness smoke tests and has no performance-ratio threshold.
 
 ## Remaining cross-language matrix
 
-The shared matrix now covers the pinned Python, Java and Rust references for the five network workloads above. Swift benchmarking and additional workloads remain open:
+The shared matrix now covers the pinned Python, Java, Swift and Rust references for the five network workloads above. Additional workloads and measurements remain open:
 
 - one large nested tree
 - fragmented frames

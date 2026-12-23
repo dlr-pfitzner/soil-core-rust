@@ -87,3 +87,19 @@ jobs:
       - run: python3 conformance/java_subscriptions.py --java-core java-core --rust-binary target/debug/soil-subscription-node --mode all
       - run: python3 conformance/java_reconnect.py --java-core java-core --storage-binary target/debug/soil-storage-node --subscription-binary target/debug/soil-subscription-node --mode all
       - run: python3 conformance/benchmark_compare.py --java-core java-core --rust-binary target/debug/soil-benchmark --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
+
+  swift-benchmark:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: DLR-RB/soil-core-swift
+          ref: cf9d6bb829a82833543585f516d1a74b57c6890b
+          path: swift-core
+      - name: Install Python
+        run: |
+          apt-get update
+          apt-get install -y python3
+      - run: python3 conformance/swift_benchmark.py --swift-core swift-core --configuration release --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
