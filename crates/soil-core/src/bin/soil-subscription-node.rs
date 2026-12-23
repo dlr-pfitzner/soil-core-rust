@@ -172,6 +172,128 @@ async fn client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn wait_for_updates(
+    collector: &Collector,
+    expected: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    wait_until(|| {
+        collector
+            .updates
+            .lock()
+            .expect("collector lock poisoned")
+            .len()
+            >= expected
+    })
+    .await
+}
+
+async fn java_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let stream = TcpStream::connect(address).await?;
+    let remote = RemoteObservableStorage::new(
+        Box::new(BinaryTcpConnection::new(stream)),
+        Duration::from_secs(15),
+        Duration::from_millis(50),
+    );
+    let collector = Arc::new(Collector {
+        updates: StdMutex::new(Vec::new()),
+    });
+    remote.set_receiver(Some(collector.clone()));
+    let included = Path::from(["a"]);
+    let excluded = Path::from(["a", "x"]);
+    let deep = Path::from(["a", "x", "deep"]);
+    let outside = Path::from(["outside"]);
+    let stored_path = Path::from(["a", "y"]);
+    let sentinel = Path::from(["sentinel"]);
+
+    remote.accept(value_tree(0), excluded.clone()).await?;
+    remote.read(Query::new(excluded.clone())).await?;
+    remote.include(included.clone(), None).await?;
+    remote.read(Query::new(excluded.clone())).await?;
+    remote.accept(value_tree(1), excluded.clone()).await?;
+    wait_for_updates(&collector, 1).await?;
+    remote.accept(value_tree(2), outside.clone()).await?;
+    remote.read(Query::new(outside)).await?;
+    remote.accept(value_tree(3), deep).await?;
+    wait_for_updates(&collector, 2).await?;
+    let response = remote.read(Query::new(excluded.clone())).await?;
+    remote.delete(Query::new(excluded.clone())).await?;
+    remote.read(Query::new(excluded.clone())).await?;
+    remote.exclude(excluded.clone(), None).await?;
+    remote.read(Query::new(excluded.clone())).await?;
+    remote.accept(value_tree(4), excluded.clone()).await?;
+    remote.read(Query::new(excluded.clone())).await?;
+    remote.delete_rules(included.clone(), None).await?;
+    remote.read(Query::new(included)).await?;
+    remote.accept(value_tree(5), stored_path.clone()).await?;
+    let stored = remote.read(Query::new(stored_path)).await?;
+    remote.include(sentinel.clone(), None).await?;
+    remote.read(Query::new(sentinel.clone())).await?;
+    remote.accept(value_tree(6), sentinel).await?;
+    wait_for_updates(&collector, 3).await?;
+    println!(
+        "{}",
+        json!({
+            "updates": update_summary(&collector),
+            "response": values(&response),
+            "stored": values(&stored),
+        })
+    );
+    Ok(())
+}
+
+async fn java_multi_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let first_stream = TcpStream::connect(address).await?;
+    let second_stream = TcpStream::connect(address).await?;
+    let first = RemoteObservableStorage::new(
+        Box::new(BinaryTcpConnection::new(first_stream)),
+        Duration::from_secs(15),
+        Duration::from_millis(50),
+    );
+    let second = RemoteObservableStorage::new(
+        Box::new(BinaryTcpConnection::new(second_stream)),
+        Duration::from_secs(15),
+        Duration::from_millis(50),
+    );
+    let first_collector = Arc::new(Collector {
+        updates: StdMutex::new(Vec::new()),
+    });
+    let second_collector = Arc::new(Collector {
+        updates: StdMutex::new(Vec::new()),
+    });
+    first.set_receiver(Some(first_collector.clone()));
+    second.set_receiver(Some(second_collector.clone()));
+    let x = Path::from(["x"]);
+    let y = Path::from(["y"]);
+    let z = Path::from(["z"]);
+
+    first.include(x.clone(), None).await?;
+    first.read(Query::new(x.clone())).await?;
+    second.include(y.clone(), None).await?;
+    second.read(Query::new(y.clone())).await?;
+    first.accept(value_tree(1), x.clone()).await?;
+    wait_for_updates(&first_collector, 1).await?;
+    second.accept(value_tree(2), y.clone()).await?;
+    wait_for_updates(&second_collector, 1).await?;
+    first.delete_rules(x.clone(), None).await?;
+    first.read(Query::new(x.clone())).await?;
+    second.include(x.clone(), None).await?;
+    second.read(Query::new(x.clone())).await?;
+    second.accept(value_tree(3), x).await?;
+    wait_for_updates(&second_collector, 2).await?;
+    first.include(z.clone(), None).await?;
+    first.read(Query::new(z.clone())).await?;
+    first.accept(value_tree(4), z).await?;
+    wait_for_updates(&first_collector, 2).await?;
+    println!(
+        "{}",
+        json!({
+            "first": update_summary(&first_collector),
+            "second": update_summary(&second_collector),
+        })
+    );
+    Ok(())
+}
+
 async fn reconnect_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     let factory_address = address.to_owned();
     let connection = ReconnectingConnection::new(
@@ -274,9 +396,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "serve" => serve(&address).await,
         "serve-multi" => serve_multi(&address).await,
         "client" => client(&address).await,
+        "java-client" => java_client(&address).await,
+        "java-multi-client" => java_multi_client(&address).await,
         "reconnect-client" => reconnect_client(&address).await,
         _ => Err(
-            "usage: soil-subscription-node serve|serve-multi|client|reconnect-client <address>"
+            "usage: soil-subscription-node serve|serve-multi|client|java-client|java-multi-client|reconnect-client <address>"
                 .into(),
         ),
     }

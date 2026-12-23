@@ -1,7 +1,10 @@
 package de.dlr.soil.interfaces.tcp;
 
+import de.dlr.soil.components.Receiver;
 import de.dlr.soil.connection.DataMessageSplitter;
+import de.dlr.soil.connection.HostedObservableStorage;
 import de.dlr.soil.connection.HostedStorage;
+import de.dlr.soil.connection.RemoteObservableStorage;
 import de.dlr.soil.connection.RemoteStorage;
 import de.dlr.soil.data.Path;
 import de.dlr.soil.data.Sample;
@@ -9,8 +12,13 @@ import de.dlr.soil.data.SampleTree;
 import de.dlr.soil.data.Value;
 import de.dlr.soil.encoding.binary.BinaryEncoding;
 import de.dlr.soil.framing.SyncByteLengthFraming;
+import de.dlr.soil.messaging.Message;
 import de.dlr.soil.messaging.MessageConnection;
+import de.dlr.soil.messaging.MessageReceiver;
 import de.dlr.soil.storage.InMemoryStorage;
+import de.dlr.soil.storage.MultiSubscriberStorage;
+import de.dlr.soil.storage.ObservingStorage;
+import de.dlr.soil.subscriptions.StorageSubscription;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -26,6 +34,8 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 
 public final class SoilJavaInterop {
@@ -44,6 +54,10 @@ public final class SoilJavaInterop {
             case "client" -> client(Integer.parseInt(args[1]), false);
             case "large-client" -> client(Integer.parseInt(args[1]), true);
             case "serve" -> serve(Integer.parseInt(args[1]));
+            case "subscription-client" -> subscriptionClient(Integer.parseInt(args[1]));
+            case "subscription-server" -> subscriptionServer(Integer.parseInt(args[1]));
+            case "subscription-multi-client" -> subscriptionMultiClient(Integer.parseInt(args[1]));
+            case "subscription-multi-server" -> subscriptionMultiServer(Integer.parseInt(args[1]));
             default -> throw new IllegalArgumentException("unknown command: " + args[0]);
         }
     }
@@ -128,6 +142,230 @@ public final class SoilJavaInterop {
         }
     }
 
+    private static void subscriptionClient(int port) throws Exception {
+        TcpSocketConnection socket = new TcpSocketClient("127.0.0.1", port).connect();
+        MessageConnection connection = connect(socket);
+        RemoteObservableStorage remote = new RemoteObservableStorage(
+                connection, false, Duration.ofSeconds(15));
+        Collector collector = new Collector();
+        try {
+            remote.setReceiver(collector).join();
+            runSubscriptionScenario(remote, collector);
+        } finally {
+            connection.close();
+            socket.close();
+        }
+    }
+
+    private static void runSubscriptionScenario(RemoteObservableStorage remote, Collector collector)
+            throws Exception {
+        Path included = Path.of("a");
+        Path excluded = Path.of("a", "x");
+        Path deep = Path.of("a", "x", "deep");
+        Path outside = Path.of("outside");
+        Path storedPath = Path.of("a", "y");
+        Path sentinel = Path.of("sentinel");
+
+        remote.accept(valueTree(0), excluded).join();
+        readBarrier(remote, excluded);
+        remote.subscribe(included, null).join();
+        readBarrier(remote, excluded);
+        remote.accept(valueTree(1), excluded).join();
+        waitForUpdates(collector, 1);
+        remote.accept(valueTree(2), outside).join();
+        readBarrier(remote, outside);
+        remote.accept(valueTree(3), deep).join();
+        waitForUpdates(collector, 2);
+        SampleTree response = readBarrier(remote, excluded);
+        remote.delete(excluded, null, null, null, null).join();
+        readBarrier(remote, excluded);
+        remote.unsubscribe(excluded, null).join();
+        readBarrier(remote, excluded);
+        remote.accept(valueTree(4), excluded).join();
+        readBarrier(remote, excluded);
+        remote.deleteRules(included, null).join();
+        readBarrier(remote, included);
+        remote.accept(valueTree(5), storedPath).join();
+        SampleTree stored = readBarrier(remote, storedPath);
+        remote.subscribe(sentinel, null).join();
+        readBarrier(remote, sentinel);
+        remote.accept(valueTree(6), sentinel).join();
+        waitForUpdates(collector, 3);
+        System.out.println(subscriptionResult(collector.updates, response, stored));
+    }
+
+    private static SampleTree readBarrier(RemoteObservableStorage remote, Path path) {
+        return canonical(remote.tree(path, null, null, null, null).join());
+    }
+
+    private static void waitForUpdates(Collector collector, int expected) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while (collector.updates.size() < expected) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("timed out waiting for " + expected + " updates");
+            }
+            Thread.sleep(5);
+        }
+    }
+
+    private static SampleTree valueTree(long value) {
+        return new SampleTree(Value.of(value), Instant.ofEpochSecond(0, value * 1_000L));
+    }
+
+    private static void subscriptionServer(int port) throws Exception {
+        try (ServerSocket server = new ServerSocket()) {
+            server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+            System.out.println(server.getLocalPort());
+            try (Socket socket = server.accept()) {
+                TcpSocketConnection stream = new TcpSocketConnection(socket);
+                MessageConnection decoded = connect(stream);
+                SynchronousStorage storage = new SynchronousStorage();
+                ObservingStorage observable = new ObservingStorage(storage);
+                HostedObservableStorage hosted = new HostedObservableStorage(observable, decoded);
+                decoded.setReceiver(new SerialReceiver(hosted)).join();
+                CountDownLatch closed = new CountDownLatch(1);
+                stream.onClose(closed::countDown);
+                closed.await();
+                decoded.close();
+                stream.close();
+                storage.shutdown();
+            }
+        }
+    }
+
+    private static void subscriptionMultiClient(int port) throws Exception {
+        TcpSocketConnection firstSocket = new TcpSocketClient("127.0.0.1", port).connect();
+        TcpSocketConnection secondSocket = new TcpSocketClient("127.0.0.1", port).connect();
+        MessageConnection firstConnection = connect(firstSocket);
+        MessageConnection secondConnection = connect(secondSocket);
+        RemoteObservableStorage first = new RemoteObservableStorage(
+                firstConnection, false, Duration.ofSeconds(15));
+        RemoteObservableStorage second = new RemoteObservableStorage(
+                secondConnection, false, Duration.ofSeconds(15));
+        Collector firstCollector = new Collector();
+        Collector secondCollector = new Collector();
+        try {
+            first.setReceiver(firstCollector).join();
+            second.setReceiver(secondCollector).join();
+            Path x = Path.of("x");
+            Path y = Path.of("y");
+            Path z = Path.of("z");
+            first.subscribe(x, null).join();
+            readBarrier(first, x);
+            second.subscribe(y, null).join();
+            readBarrier(second, y);
+            first.accept(valueTree(1), x).join();
+            waitForUpdates(firstCollector, 1);
+            second.accept(valueTree(2), y).join();
+            waitForUpdates(secondCollector, 1);
+            first.deleteRules(x, null).join();
+            readBarrier(first, x);
+            second.subscribe(x, null).join();
+            readBarrier(second, x);
+            second.accept(valueTree(3), x).join();
+            waitForUpdates(secondCollector, 2);
+            first.subscribe(z, null).join();
+            readBarrier(first, z);
+            first.accept(valueTree(4), z).join();
+            waitForUpdates(firstCollector, 2);
+            System.out.println(multiResult(firstCollector.updates, secondCollector.updates));
+        } finally {
+            firstConnection.close();
+            secondConnection.close();
+            firstSocket.close();
+            secondSocket.close();
+        }
+    }
+
+    private static void subscriptionMultiServer(int port) throws Exception {
+        SynchronousStorage storage = new SynchronousStorage();
+        MultiSubscriberStorage shared = new MultiSubscriberStorage(storage);
+        List<MessageConnection> connections = new ArrayList<>();
+        List<TcpSocketConnection> streams = new ArrayList<>();
+        try (ServerSocket server = new ServerSocket()) {
+            server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+            System.out.println(server.getLocalPort());
+            CountDownLatch closed = new CountDownLatch(2);
+            for (int index = 0; index < 2; index++) {
+                Socket socket = server.accept();
+                TcpSocketConnection stream = new TcpSocketConnection(socket);
+                streams.add(stream);
+                MessageConnection decoded = connect(stream);
+                connections.add(decoded);
+                StorageSubscription subscription = shared.createSubscription();
+                HostedObservableStorage hosted = new HostedObservableStorage(subscription, decoded);
+                decoded.setReceiver(new SerialReceiver(hosted)).join();
+                stream.onClose(closed::countDown);
+            }
+            closed.await();
+        } finally {
+            for (MessageConnection connection : connections) {
+                connection.close();
+            }
+            for (TcpSocketConnection stream : streams) {
+                stream.close();
+            }
+            shared.shutdown();
+            storage.shutdown();
+        }
+    }
+
+    private record Update(Path path, SampleTree tree) {
+    }
+
+    private static final class Collector implements Receiver {
+        private final List<Update> updates = new CopyOnWriteArrayList<>();
+
+        @Override
+        public CompletableFuture<Void> accept(SampleTree tree, Path path) {
+            updates.add(new Update(path, tree));
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static final class SerialReceiver implements MessageReceiver {
+        private final MessageReceiver receiver;
+        private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
+
+        private SerialReceiver(MessageReceiver receiver) {
+            this.receiver = receiver;
+        }
+
+        @Override
+        public synchronized CompletableFuture<Void> accept(Message message) {
+            tail = tail.thenCompose(ignored -> receiver.accept(message));
+            return tail;
+        }
+    }
+
+    private static final class SynchronousStorage extends InMemoryStorage {
+        @Override
+        public CompletableFuture<Void> accept(SampleTree tree, Path path) {
+            super.accept(tree, path).join();
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<Void> accept(List<Sample> samples, Path path) {
+            super.accept(samples, path).join();
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<SampleTree> tree(
+                Path path, Instant start, Instant end, Long depth, Long limitPerNode) {
+            return CompletableFuture.completedFuture(
+                    super.tree(path, start, end, depth, limitPerNode).join());
+        }
+
+        @Override
+        public CompletableFuture<Void> delete(
+                Path path, Instant start, Instant end, Long depth, Long limitPerNode) {
+            super.delete(path, start, end, depth, limitPerNode).join();
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
     private static SampleTree scenarioTree() {
         SampleTree tree = new SampleTree(List.of(
                 new Sample(Value.of(10), Instant.ofEpochSecond(1)),
@@ -183,6 +421,60 @@ public final class SoilJavaInterop {
             return "null";
         }
         return Double.toString(time.getEpochSecond() + time.getNano() / 1_000_000_000.0);
+    }
+
+    private static String quoted(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static String pathJson(Path path) {
+        StringBuilder result = new StringBuilder("[");
+        for (int index = 0; index < path.size(); index++) {
+            if (index > 0) {
+                result.append(',');
+            }
+            result.append(quoted(path.get(index)));
+        }
+        return result.append(']').toString();
+    }
+
+    private static String valuesJson(SampleTree tree) {
+        StringBuilder result = new StringBuilder("[");
+        for (int index = 0; index < tree.samples().size(); index++) {
+            if (index > 0) {
+                result.append(',');
+            }
+            result.append(integerValue(tree.samples().get(index).value()));
+        }
+        return result.append(']').toString();
+    }
+
+    private static String updatesJson(List<Update> updates) {
+        StringBuilder result = new StringBuilder("[");
+        for (int index = 0; index < updates.size(); index++) {
+            if (index > 0) {
+                result.append(',');
+            }
+            Update update = updates.get(index);
+            result.append("{\"path\":")
+                    .append(pathJson(update.path()))
+                    .append(",\"values\":")
+                    .append(valuesJson(update.tree()))
+                    .append('}');
+        }
+        return result.append(']').toString();
+    }
+
+    private static String subscriptionResult(
+            List<Update> updates, SampleTree response, SampleTree stored) {
+        return "{\"updates\":" + updatesJson(updates)
+                + ",\"response\":" + valuesJson(response)
+                + ",\"stored\":" + valuesJson(stored) + "}";
+    }
+
+    private static String multiResult(List<Update> first, List<Update> second) {
+        return "{\"first\":" + updatesJson(first)
+                + ",\"second\":" + updatesJson(second) + "}";
     }
 
     private static String treeJson(SampleTree tree) {

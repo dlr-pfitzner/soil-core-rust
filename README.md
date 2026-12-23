@@ -57,6 +57,7 @@ The first vertical slice contains:
 - `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
 - Java binary codec and `InMemoryStorage` interoperability over loopback TCP in both directions, including 6,000-sample split responses
+- Java observable-storage interoperability in both directions, including independent subscribers and rule isolation
 - Hierarchical subscriptions with scoped exclusions, depth limits, rule clearing, trimmed updates without request IDs and per-connection isolation
 - Shared observable storage with independent client queues, echoes and slow-client disconnects instead of head-of-line blocking for other clients
 - Hosted and remote observable storage with response/update demultiplexing and live Python interoperability in both directions
@@ -108,12 +109,16 @@ python3 conformance/file_storage_live_python.py \
 Run the Java interoperability check with Java 21+, Maven and a local Java core checkout at the pinned commit:
 
 ```bash
-cargo build --bin soil-codec --bin soil-storage-node
+cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node
 python3 conformance/java_interop.py \
   --java-core /path/to/soil-core-java \
   --vectors conformance/vectors/binary.json \
   --rust-cli target/debug/soil-codec \
   --rust-binary target/debug/soil-storage-node \
+  --mode all
+python3 conformance/java_subscriptions.py \
+  --java-core /path/to/soil-core-java \
+  --rust-binary target/debug/soil-subscription-node \
   --mode all
 ```
 

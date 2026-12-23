@@ -81,7 +81,21 @@ python3 conformance/java_interop.py \
   --mode all
 ```
 
-The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Java subscriptions, reconnects and benchmarks are not covered yet.
+The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Java reconnects and benchmarks are not covered yet.
+
+### Java subscriptions
+
+`java_subscriptions.py` uses the same pinned Java runner for live `RemoteObservableStorage` and `HostedObservableStorage` checks in both directions. The scenario covers inclusion, exclusion, depth, rule clearing, echoes, response/update demultiplexing, no initial snapshot and no deletion update. Read barriers order control messages without fixed sleeps, and a final sentinel update makes missing or erroneous earlier updates visible. Java clients disable their local reception filter so unexpected server updates remain visible in the comparison. Two independent subscribers are also tested against each host, including rule clearing on one connection and inclusion on the other. The Java multi-client host uses `MultiSubscriberStorage` with one `StorageSubscription` per connection; all test listeners bind explicitly to loopback. The Java test host serializes incoming messages and uses synchronous joins around `InMemoryStorage` so the read barriers are deterministic; this is test harness behavior, not a claim about production Java hosting concurrency.
+
+```bash
+cargo build --bin soil-subscription-node
+python3 conformance/java_subscriptions.py \
+  --java-core /path/to/soil-core-java \
+  --rust-binary target/debug/soil-subscription-node \
+  --mode all
+```
+
+The modes `rust-server` and `java-server` run the basic and two-subscriber scenarios in the selected direction. Java reconnect interoperability remains open.
 
 ## Persistent file storage interoperability
 
@@ -190,5 +204,5 @@ uv tool run ruff check conformance
 
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Java subscription, reconnect and benchmark runners
+- Java reconnect and benchmark runners
 - Swift runners
