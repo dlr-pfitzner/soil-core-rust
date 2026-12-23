@@ -15,7 +15,7 @@ use crate::components::{
     AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, Provider, Receiver, Storage,
 };
 use crate::data::compare_timestamps;
-use crate::storage::node::{delete_node, merge_history, select_samples, stamp_tree};
+use crate::storage::node::{delete_node, merge_history, select_sorted_unique_samples, stamp_tree};
 use crate::storage::{Query, StorageError};
 use crate::{Path, Sample, SampleTree, Timestamp};
 
@@ -536,7 +536,7 @@ fn read_query_samples(
         }
         let remaining = limit.map(|limit| (limit - result.len()) as u64);
         let segment = read_segment(&segments[index].path, format)?;
-        result.extend(select_samples(
+        result.extend(select_sorted_unique_samples(
             &segment.samples,
             query.start,
             query.end,

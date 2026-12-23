@@ -126,6 +126,23 @@ The 100-device row is the total for 100 writes, approximately 411–427 µs per 
 
 These are preliminary single-environment measurements, not cross-language results or statistically robust production guidance. The next optimization increment should use this target for before/after comparisons, especially for repeated sorting/cloning, directory enumeration and append-cache overhead. This baseline change does not optimize the implementation.
 
+### File-read selection optimization
+
+The file backend now selects from its already canonicalized, deduplicated segments with binary interval bounds and clones only returned samples. The general Memory/Remote selection is unchanged, as is the initial canonicalization required for manually edited files. The same 30-sample benchmark settings were used before and after the change.
+
+| Operation | Before | After | Central change |
+| --- | ---: | ---: | ---: |
+| Unlimited, query all 10,000 | 2.4826 ms | 2.2809 ms | −8.1% |
+| Unlimited, query newest 100 | 1.9811 ms | 1.8054 ms | −8.9% |
+| 4 KiB, query all 10,000 | 9.1393 ms | 9.2898 ms | +1.6%, within noise |
+| 4 KiB, query newest 100 | 1.3109 ms | 1.3348 ms | +1.8%, within noise |
+| 64 KiB, query all 10,000 | 2.8909 ms | 2.7322 ms | −5.5% |
+| 64 KiB, query newest 100 | 912.68 µs | 796.66 µs | −12.7% |
+| 1 MiB, query all 10,000 | 2.5960 ms | 2.3484 ms | −9.5% |
+| 1 MiB, query newest 100 | 1.9392 ms | 1.7767 ms | −8.4% |
+
+A repeated optimization run showed lower central read times in most cases; the 4 KiB results remained inside their original noise intervals. These are central-estimate ratios, not a formal significance claim. Append, backfill and device workloads were not changed by this patch and varied substantially between runs, so those variations are not attributed to the read optimization. Directory enumeration and append-cache overhead remain the next measurement targets.
+
 ## Loopback network results
 
 Environment: the same Rust 1.100.1, Linux x86_64, Intel Xeon Platinum 8581C and Criterion 0.5.1 setup as above, optimized bench profile, TCP over `127.0.0.1`. Each iteration includes connection setup. Independent writes are chunked to 128 samples; large reads use automatic response splitting.

@@ -288,6 +288,68 @@ fn corrupted_and_segmented_files_are_not_overwritten() {
 }
 
 #[test]
+fn manually_unsorted_segments_are_canonicalized_before_selection() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory().join("node");
+    write_test_segment(
+        &directory,
+        "samples.bin",
+        &[(2.0, 2), (1.0, 1), (3.0, 3), (2.0, 20)],
+    );
+    let storage = FileStorage::new(temporary.storage_directory());
+    let path = Path::from(["node"]);
+
+    let descending = storage
+        .read(&Query::new(path.clone()).with_depth(Some(0)))
+        .unwrap();
+    assert_eq!(test_values(&descending), vec![3, 20, 1]);
+
+    let ascending = storage
+        .read(
+            &Query::new(path)
+                .with_range(Some(time(0.0)), Some(time(3.0)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&ascending), vec![1, 20, 3]);
+}
+
+#[test]
+fn cross_segment_duplicates_keep_reference_order_and_count_behavior() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory().join("node");
+    write_test_segment(&directory, "samples.bin", &[(1.5, 99)]);
+    write_test_segment(&directory, "samples-1.000.bin", &[(1.5, 2)]);
+    let storage = FileStorage::new(temporary.storage_directory());
+    let path = Path::from(["node"]);
+
+    let descending = storage
+        .read(&Query::new(path.clone()).with_depth(Some(0)))
+        .unwrap();
+    assert_eq!(test_values(&descending), vec![99]);
+    let descending_limited = storage
+        .read(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(1)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&descending_limited), vec![2]);
+
+    let ascending_query = || {
+        Query::new(path.clone())
+            .with_range(Some(time(0.0)), None)
+            .with_depth(Some(0))
+    };
+    let ascending = storage.read(&ascending_query()).unwrap();
+    assert_eq!(test_values(&ascending), vec![2]);
+    let ascending_limited = storage
+        .read(&ascending_query().with_count(Some(1)))
+        .unwrap();
+    assert_eq!(test_values(&ascending_limited), vec![99]);
+}
+
+#[test]
 fn segmented_reads_preserve_query_order_and_limits() {
     let temporary = TestDirectory::new();
     let directory = temporary.storage_directory().join("node");
