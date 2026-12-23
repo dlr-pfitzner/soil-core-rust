@@ -1,12 +1,13 @@
 use std::fs;
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 
 use super::FileStorage;
+use super::format::BinarySampleFileFormat;
 use super::test_support::{TestDirectory, example_tree, pruned, time, values};
 use crate::components::{Provider, Storage};
-use crate::storage::{MemoryStorage, Query, StorageError};
-use crate::{Path, SampleTree, Value};
+use crate::storage::{MemoryStorage, Query};
+use crate::{Path, Sample, SampleTree, Value};
 
 #[test]
 fn all_value_types_and_special_paths_survive_reopen() {
@@ -272,10 +273,7 @@ fn corrupted_and_segmented_files_are_not_overwritten() {
     let segment_file = segmented_directory.join("samples-1.000.bin");
     let original = fs::read(&sample_file).unwrap();
     fs::write(&segment_file, b"segment").unwrap();
-    assert!(matches!(
-        segmented.read(&Query::new(segmented_path.clone())),
-        Err(StorageError::Unsupported(_))
-    ));
+    assert!(segmented.read(&Query::new(segmented_path.clone())).is_err());
     assert!(
         segmented
             .accept_at(
@@ -287,6 +285,89 @@ fn corrupted_and_segmented_files_are_not_overwritten() {
     );
     assert_eq!(fs::read(&sample_file).unwrap(), original);
     assert_eq!(fs::read(&segment_file).unwrap(), b"segment");
+}
+
+#[test]
+fn segmented_reads_preserve_query_order_and_limits() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory().join("node");
+    write_test_segment(&directory, "samples.bin", &[(0.5, 0)]);
+    write_test_segment(&directory, "samples-1.000.bin", &[(1.0, 1), (1.5, 2)]);
+    write_test_segment(&directory, "samples-2.000.bin", &[(2.0, 3)]);
+    write_test_segment(&directory, "samples-3.000.bin", &[(3.0, 4)]);
+    let storage = FileStorage::new(temporary.storage_directory());
+    let path = Path::from(["node"]);
+
+    let newest = storage
+        .read(
+            &Query::new(path.clone())
+                .with_depth(Some(0))
+                .with_count(Some(3)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&newest), vec![4, 3, 2]);
+
+    let ascending = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(0.0)), Some(time(2.5)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&ascending), vec![0, 1, 2, 3]);
+
+    let descending = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(2.5)), Some(time(0.5)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&descending), vec![3, 2, 1, 0]);
+
+    let empty = storage
+        .read(&Query::new(path).with_depth(Some(0)).with_count(Some(0)))
+        .unwrap();
+    assert!(empty.samples.is_empty());
+}
+
+#[test]
+fn segmented_reads_only_decode_overlapping_segments() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory().join("node");
+    write_test_segment(&directory, "samples.bin", &[(0.5, 0)]);
+    write_test_segment(&directory, "samples-1.000.bin", &[(1.0, 1), (1.5, 2)]);
+    fs::write(directory.join("samples-2.000.bin"), b"corrupt").unwrap();
+    fs::write(directory.join("samples-3.000.bin"), b"corrupt").unwrap();
+    let storage = FileStorage::new(temporary.storage_directory());
+    let path = Path::from(["node"]);
+
+    let unaffected = storage
+        .read(
+            &Query::new(path.clone())
+                .with_range(Some(time(0.0)), Some(time(1.5)))
+                .with_depth(Some(0)),
+        )
+        .unwrap();
+    assert_eq!(test_values(&unaffected), vec![0, 1, 2]);
+    assert!(
+        storage
+            .read(&Query::new(path.clone()).with_depth(Some(0)))
+            .is_err()
+    );
+    assert!(
+        storage
+            .read(
+                &Query::new(path.clone())
+                    .with_range(Some(time(1.5)), Some(time(2.5)))
+                    .with_depth(Some(0)),
+            )
+            .is_err()
+    );
+    let empty = storage
+        .read(&Query::new(path).with_depth(Some(0)).with_count(Some(0)))
+        .unwrap();
+    assert!(empty.samples.is_empty());
 }
 
 #[test]
@@ -364,4 +445,25 @@ fn sample_tree_children_are_written_recursively() {
     assert_eq!(tree.children["a"].children["b"].samples.len(), 1);
     assert_eq!(tree.children["a"].samples.len(), 2);
     assert_eq!(tree.samples.len(), 5);
+}
+
+fn write_test_segment(directory: &std::path::Path, name: &str, samples: &[(f64, i64)]) {
+    fs::create_dir_all(directory).unwrap();
+    let format = BinarySampleFileFormat::new();
+    let mut data = BytesMut::new();
+    for (timestamp, value) in samples {
+        let sample = Sample::new(Value::Integer(*value), Some(time(*timestamp)));
+        data.extend_from_slice(&format.encode_sample(&sample).unwrap());
+    }
+    fs::write(directory.join(name), data).unwrap();
+}
+
+fn test_values(tree: &SampleTree) -> Vec<i64> {
+    tree.samples
+        .iter()
+        .map(|sample| match sample.value {
+            Value::Integer(value) => value,
+            ref value => panic!("unexpected value: {value:?}"),
+        })
+        .collect()
 }

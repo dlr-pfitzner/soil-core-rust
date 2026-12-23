@@ -9,16 +9,18 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 
 use super::format::BinarySampleFileFormat;
-use super::naming::{component_for_directory_name, directory_name, segment_key};
+use super::naming::{component_for_directory_name, directory_name};
+use super::segments::{
+    SAMPLE_FILE_NAME, SampleRange, bounds, segment_file_key, segments as list_segments,
+};
 use crate::components::{
     AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError, Provider, Receiver, Storage,
 };
 use crate::data::compare_timestamps;
-use crate::storage::node::{delete_node, merge_history, read_node, stamp_tree};
+use crate::storage::node::{delete_node, merge_history, select_samples, stamp_tree};
 use crate::storage::{Query, StorageError};
 use crate::{Path, Sample, SampleTree, Timestamp};
 
-const SAMPLE_FILE_NAME: &str = "samples.bin";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone)]
@@ -82,8 +84,7 @@ impl FileStorage {
         } = &*self.inner;
         let _state = state.lock().map_err(|_| StorageError::Poisoned)?;
         let directory = directory_for(directory, &query.path)?;
-        let tree = load_tree(&directory, format, query.depth)?;
-        Ok(read_node(&tree, query, query.depth))
+        load_tree(&directory, format, query, query.depth)
     }
 
     fn delete_sync(&self, query: &Query) -> Result<(), StorageError> {
@@ -343,27 +344,78 @@ fn read_samples(
     format: &BinarySampleFileFormat,
 ) -> Result<Vec<Sample>, StorageError> {
     ensure_no_segments(directory)?;
-    let data = match fs::read(directory.join(SAMPLE_FILE_NAME)) {
+    read_segment(&directory.join(SAMPLE_FILE_NAME), format).map(|tree| tree.samples)
+}
+
+fn read_segment(
+    path: &FilePath,
+    format: &BinarySampleFileFormat,
+) -> Result<SampleTree, StorageError> {
+    let data = match fs::read(path) {
         Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SampleTree::empty());
+        }
         Err(error) => return Err(error.into()),
     };
     let mut tree = SampleTree::new(format.decode_samples(data.into())?, BTreeMap::new());
     tree.canonicalize();
-    Ok(tree.samples)
+    Ok(tree)
+}
+
+fn read_query_samples(
+    directory: &FilePath,
+    format: &BinarySampleFileFormat,
+    query: &Query,
+) -> Result<Vec<Sample>, StorageError> {
+    let limit = query
+        .count
+        .map(|count| usize::try_from(count).unwrap_or(usize::MAX));
+    if limit == Some(0) {
+        return Ok(Vec::new());
+    }
+    let segments = list_segments(directory)?;
+    let range = SampleRange::new(query.start, query.end);
+    let descending = query.start.is_none()
+        || (query.start.is_some() && query.end.is_some() && query.start >= query.end);
+    let mut indices = segments
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| range.overlaps(bounds(&segments, *index)))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if descending {
+        indices.reverse();
+    }
+    let mut result = Vec::new();
+    for index in indices {
+        if limit.is_some_and(|limit| result.len() >= limit) {
+            break;
+        }
+        let remaining = limit.map(|limit| (limit - result.len()) as u64);
+        let segment = read_segment(&segments[index].path, format)?;
+        result.extend(select_samples(
+            &segment.samples,
+            query.start,
+            query.end,
+            remaining,
+        ));
+    }
+    Ok(result)
 }
 
 fn load_tree(
     directory: &FilePath,
     format: &BinarySampleFileFormat,
+    query: &Query,
     depth: Option<u64>,
 ) -> Result<SampleTree, StorageError> {
-    let samples = read_samples(directory, format)?;
+    let samples = read_query_samples(directory, format, query)?;
     let mut children = BTreeMap::new();
     if depth != Some(0) {
         let child_depth = depth.map(|depth| depth - 1);
         for (name, child) in child_directories(directory)? {
-            children.insert(name, load_tree(&child, format, child_depth)?);
+            children.insert(name, load_tree(&child, format, query, child_depth)?);
         }
     }
     Ok(SampleTree::new(samples, children))
@@ -388,7 +440,19 @@ fn child_directories(directory: &FilePath) -> Result<BTreeMap<String, PathBuf>, 
 }
 
 fn ensure_no_segments(directory: &FilePath) -> Result<(), StorageError> {
-    directory_entries(directory).map(|_| ())
+    for entry in directory_entries(directory)? {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| segment_file_key(name).is_some())
+        {
+            return Err(StorageError::Unsupported(format!(
+                "segmented sample file {} requires segmented writes",
+                entry.path().display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn ensure_supported_delete_tree(
@@ -423,18 +487,7 @@ fn directory_entries(directory: &FilePath) -> Result<Vec<DirEntry>, StorageError
     };
     let mut result = Vec::new();
     for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|name| segment_key(name).is_some())
-        {
-            return Err(StorageError::Unsupported(format!(
-                "segmented sample file {} requires the segmentable FileStorage",
-                entry.path().display()
-            )));
-        }
-        result.push(entry);
+        result.push(entry?);
     }
     Ok(result)
 }

@@ -76,39 +76,9 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-pub(crate) fn segment_key(name: &str) -> Option<i128> {
-    let rest = name.strip_prefix("samples-")?.strip_suffix(".bin")?;
-    let (seconds, milliseconds) = rest.split_once('.')?;
-    if milliseconds.len() != 3 || !milliseconds.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let (negative, digits) = seconds
-        .strip_prefix('-')
-        .map_or((false, seconds), |digits| (true, digits));
-    if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let seconds = digits.parse::<i128>().ok()?;
-    let milliseconds = milliseconds.parse::<i128>().ok()?;
-    let key = seconds * 1000 + milliseconds;
-    let key = if negative { -key } else { key };
-    (segment_file_name(key) == name).then_some(key)
-}
-
-fn segment_file_name(key: i128) -> String {
-    let negative = key < 0;
-    let absolute = key.abs();
-    let seconds = absolute / 1000;
-    let milliseconds = absolute % 1000;
-    format!(
-        "samples-{}{seconds}.{milliseconds:03}.bin",
-        if negative { "-" } else { "" }
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{component_for_directory_name, directory_name, segment_key};
+    use super::{component_for_directory_name, directory_name};
 
     #[test]
     fn special_components_match_python_and_swift() {
@@ -165,25 +135,5 @@ mod tests {
         );
         assert!(directory_name(&"x".repeat(255)).is_ok());
         assert!(directory_name(&"x".repeat(256)).is_err());
-    }
-
-    #[test]
-    fn segmented_sample_file_names_are_recognized_canonically() {
-        assert_eq!(
-            segment_key("samples-1764240002.250.bin"),
-            Some(1_764_240_002_250)
-        );
-        assert_eq!(segment_key("samples--1.001.bin"), Some(-1001));
-        assert_eq!(segment_key("samples-0.000.bin"), Some(0));
-        for name in [
-            "samples.bin",
-            "samples-01.000.bin",
-            "samples--0.000.bin",
-            "samples-1.00.bin",
-            "samples-notes.bin",
-            "other-1.000.bin",
-        ] {
-            assert_eq!(segment_key(name), None, "{name}");
-        }
     }
 }
