@@ -23,6 +23,7 @@ Criterion output is written under `target/criterion` and is not committed.
 | `framing` | 128 frames with 64, 1,024 or 65,535 bytes each | Small-frame overhead and large-buffer throughput |
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
 | `file_storage` | Single-file and 256-byte segmented batch/single append, full/selective queries and backfill with 1,000 samples | File encoding, segment overhead, selective I/O and rewrite costs |
+| `file_storage_baseline` | Unlimited, 4 KiB, 64 KiB and 1 MiB limits with 10,000-sample histories and 100 devices | Repeatable baseline for realistic segment sizes, selective I/O, write amplification and many-device appends |
 | `network` | 100 small devices, sequential vs. pipelined reads, one 6,000-sample device and mixed traffic | End-to-end TCP latency, request pipelining, response splitting and mixed-load progress |
 
 Run only the storage or network benchmarks:
@@ -89,6 +90,41 @@ The segmented cases use a 256-byte soft limit and timestamps one millisecond apa
 | Backfill one sample | 1.3488 ms | 2.2642 ms |
 
 The selective segmented read takes about one fifth of the segmented full-read time in this layout, and backfill avoids rewriting all 1,000 samples. The same small-limit layout makes batch append and full reads substantially more expensive because of file creation, directory and per-file decoding overhead. Segmentation is therefore a workload-dependent trade-off, not a universal speedup; larger realistic limits and longer controlled runs remain performance-work items.
+
+### Realistic file-storage baseline
+
+Environment: Rust/Cargo 1.100.1, Linux 6.18.62 x86_64 with five Intel Xeon Platinum 8581C CPUs at 2.30 GHz, Criterion 0.5.1 and the optimized bench profile. Each case uses 30 measured samples with two seconds of warmup and two seconds of measurement. Setup and temporary directory cleanup are outside the timed routine. The target contains these settings as defaults:
+
+```bash
+cargo bench -p soil-core --bench file_storage_baseline
+```
+
+The recorded run used the equivalent explicit `--warm-up-time 2 --measurement-time 2 --sample-size 30` arguments. All timestamps are one millisecond apart. The actual layouts were:
+
+| Workload | Unlimited | 4 KiB | 64 KiB | 1 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| One history with 10,000 samples | 1 file | 38 files | 3 files | 1 file |
+| 100 devices with 300 samples each | 100 files | 200 files | 100 files | 100 files |
+
+Central Criterion time estimates from the recorded run:
+
+| Operation | Unlimited | 4 KiB | 64 KiB | 1 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Batch append of 10,000 samples | 3.7408 ms | 20.735 ms | 4.7342 ms | 3.5336 ms |
+| Append one sample to 10,000 existing samples | 496.99 µs | 688.58 µs | 487.62 µs | 500.35 µs |
+| Query all 10,000 samples | 2.4826 ms | 9.1393 ms | 2.8909 ms | 2.5960 ms |
+| Query newest 100 samples | 1.9811 ms | 1.3109 ms | 912.68 µs | 1.9392 ms |
+| Backfill one older sample | 3.6643 ms | 2.2261 ms | 2.8038 ms | 3.4120 ms |
+| Append once to each of 100 devices, total | 42.719 ms | 42.705 ms | 41.136 ms | 41.836 ms |
+
+The 100-device row is the total for 100 writes, approximately 411–427 µs per append. The main observations are:
+
+- The 64 KiB selective read is about **54% faster** than unlimited, and 4 KiB about **34% faster**. The 1 MiB case still has only one file and therefore does not measure a multi-segment read.
+- Backfill takes about **39% less time at 4 KiB** and **23% less at 64 KiB** than rewriting the unlimited file.
+- The 4 KiB full read takes about **3.68× as long**, and its batch append about **5.54× as long**, as unlimited. At 64 KiB these operations are approximately 16% and 27% slower, respectively.
+- Single-appends and the 100-device totals are comparatively close and include outliers. They do not support a universal winner or a claim that segmentation is always beneficial.
+
+These are preliminary single-environment measurements, not cross-language results or statistically robust production guidance. The next optimization increment should use this target for before/after comparisons, especially for repeated sorting/cloning, directory enumeration and append-cache overhead. This baseline change does not optimize the implementation.
 
 ## Loopback network results
 
