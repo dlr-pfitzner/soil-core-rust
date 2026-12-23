@@ -58,6 +58,8 @@ public final class SoilJavaInterop {
             case "subscription-server" -> subscriptionServer(Integer.parseInt(args[1]));
             case "subscription-multi-client" -> subscriptionMultiClient(Integer.parseInt(args[1]));
             case "subscription-multi-server" -> subscriptionMultiServer(Integer.parseInt(args[1]));
+            case "reconnect-storage-server" -> reconnectStorageServer(Integer.parseInt(args[1]));
+            case "reconnect-subscription-server" -> reconnectSubscriptionServer(Integer.parseInt(args[1]));
             default -> throw new IllegalArgumentException("unknown command: " + args[0]);
         }
     }
@@ -307,6 +309,110 @@ public final class SoilJavaInterop {
             }
             shared.shutdown();
             storage.shutdown();
+        }
+    }
+
+    private static void reconnectStorageServer(int port) throws Exception {
+        SynchronousStorage storage = new SynchronousStorage();
+        try {
+            runReconnectHost(port, socket -> openStorageHost(socket, storage));
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    private static void reconnectSubscriptionServer(int port) throws Exception {
+        SynchronousStorage storage = new SynchronousStorage();
+        try {
+            runReconnectHost(port, socket -> openSubscriptionHost(socket, storage));
+        } finally {
+            storage.shutdown();
+        }
+    }
+
+    private static HostedConnection openStorageHost(Socket socket, SynchronousStorage storage)
+            throws Exception {
+        TcpSocketConnection stream = new TcpSocketConnection(socket);
+        MessageConnection decoded = connect(stream);
+        DataMessageSplitter splitter = new DataMessageSplitter(decoded);
+        HostedStorage hosted = new HostedStorage(storage, splitter);
+        splitter.setReceiver(new SerialReceiver(hosted)).join();
+        return new HostedConnection(stream, decoded, splitter);
+    }
+
+    private static HostedConnection openSubscriptionHost(
+            Socket socket, SynchronousStorage storage) throws Exception {
+        TcpSocketConnection stream = new TcpSocketConnection(socket);
+        MessageConnection decoded = connect(stream);
+        ObservingStorage observable = new ObservingStorage(storage);
+        HostedObservableStorage hosted = new HostedObservableStorage(observable, decoded);
+        decoded.setReceiver(new SerialReceiver(hosted)).join();
+        return new HostedConnection(stream, decoded, null);
+    }
+
+    private static ServerSocket bindLoopback(int port) throws Exception {
+        ServerSocket server = new ServerSocket();
+        server.setReuseAddress(true);
+        server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), port));
+        return server;
+    }
+
+    private static void runReconnectHost(int port, HostFactory factory) throws Exception {
+        ServerSocket server = bindLoopback(port);
+        int actualPort = server.getLocalPort();
+        System.out.println(actualPort);
+        HostedConnection first = factory.open(server.accept());
+        BufferedReader reader = new BufferedReader(
+                new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        String command = reader.readLine();
+        if (!"next".equals(command)) {
+            throw new IllegalArgumentException("expected next command");
+        }
+        server.close();
+        first.close();
+        ServerSocket restarted = bindLoopback(actualPort);
+        try {
+            System.out.println("ready");
+            HostedConnection second = factory.open(restarted.accept());
+            second.awaitClosed();
+            second.close();
+        } finally {
+            restarted.close();
+        }
+    }
+
+    @FunctionalInterface
+    private interface HostFactory {
+        HostedConnection open(Socket socket) throws Exception;
+    }
+
+    private static final class HostedConnection {
+        private final TcpSocketConnection stream;
+        private final MessageConnection decoded;
+        private final DataMessageSplitter splitter;
+        private final CountDownLatch closed = new CountDownLatch(1);
+
+        private HostedConnection(
+                TcpSocketConnection stream,
+                MessageConnection decoded,
+                DataMessageSplitter splitter) {
+            this.stream = stream;
+            this.decoded = decoded;
+            this.splitter = splitter;
+            stream.onClose(closed::countDown);
+        }
+
+        private void awaitClosed() throws InterruptedException {
+            closed.await();
+        }
+
+        private void close() throws InterruptedException {
+            stream.close();
+            if (splitter != null) {
+                splitter.shutdown();
+            }
+            decoded.close();
+            closed.await();
         }
     }
 

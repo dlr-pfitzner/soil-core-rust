@@ -81,7 +81,7 @@ python3 conformance/java_interop.py \
   --mode all
 ```
 
-The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Java reconnects and benchmarks are not covered yet.
+The modes `codec`, `rust-server` and `java-server` can also be run independently. The pinned Java reference has no `FileStorage`, so this suite covers binary messages and `InMemoryStorage` over TCP, not persistent file exchange. Its `RemoteStorage` also preserves response arrival order instead of applying the requested final ordering when a request completes. The runner therefore sorts the collected Java samples into storage order and applies `SampleTree.tree(null, null, null, null)` before comparison; raw Java client result ordering remains a reference limitation. Java benchmarks are not covered yet.
 
 ### Java subscriptions
 
@@ -95,7 +95,22 @@ python3 conformance/java_subscriptions.py \
   --mode all
 ```
 
-The modes `rust-server` and `java-server` run the basic and two-subscriber scenarios in the selected direction. Java reconnect interoperability remains open.
+The modes `rust-server` and `java-server` run the basic and two-subscriber scenarios in the selected direction.
+
+### Java reconnect
+
+`java_reconnect.py` keeps the Rust client process alive while the Java runner closes its listener and active connection and rebinds the same actual port. The restart creates a new host generation in the same JVM: storage is shared, while connection adapters and subscription rules are fresh. This is not a full JVM process restart. Storage verifies serialized and pipelined reconnects with persisted plus newly written samples; the subscription scenario verifies that `on_open` restores inclusion before the second update. The `ready` handshake coordinates the restart without fixed sleeps, and all listeners bind explicitly to loopback.
+
+```bash
+cargo build --bin soil-storage-node --bin soil-subscription-node
+python3 conformance/java_reconnect.py \
+  --java-core /path/to/soil-core-java \
+  --storage-binary target/debug/soil-storage-node \
+  --subscription-binary target/debug/soil-subscription-node \
+  --mode all
+```
+
+The modes `storage` and `subscription` run the corresponding scenarios independently.
 
 ## Persistent file storage interoperability
 
@@ -204,5 +219,5 @@ uv tool run ruff check conformance
 
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Java reconnect and benchmark runners
+- Java benchmark runners
 - Swift runners

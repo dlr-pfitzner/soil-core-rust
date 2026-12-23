@@ -58,6 +58,7 @@ The first vertical slice contains:
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
 - Java binary codec and `InMemoryStorage` interoperability over loopback TCP in both directions, including 6,000-sample split responses
 - Java observable-storage interoperability in both directions, including independent subscribers and rule isolation
+- Java same-port host-generation reconnects with serialized, pipelined and subscription-restoring Rust clients
 - Hierarchical subscriptions with scoped exclusions, depth limits, rule clearing, trimmed updates without request IDs and per-connection isolation
 - Shared observable storage with independent client queues, echoes and slow-client disconnects instead of head-of-line blocking for other clients
 - Hosted and remote observable storage with response/update demultiplexing and live Python interoperability in both directions
@@ -119,6 +120,11 @@ python3 conformance/java_interop.py \
 python3 conformance/java_subscriptions.py \
   --java-core /path/to/soil-core-java \
   --rust-binary target/debug/soil-subscription-node \
+  --mode all
+python3 conformance/java_reconnect.py \
+  --java-core /path/to/soil-core-java \
+  --storage-binary target/debug/soil-storage-node \
+  --subscription-binary target/debug/soil-subscription-node \
   --mode all
 ```
 
