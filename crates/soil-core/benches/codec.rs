@@ -54,6 +54,9 @@ fn benchmark(criterion: &mut Criterion) {
     let large = large_message(40, 25);
     assert_eq!(large.data.total_samples(), 1000);
     let large_encoded = encoding.encode(&large).unwrap();
+    let flat = large_message(1, 1000);
+    assert_eq!(flat.data.total_samples(), 1000);
+    let flat_encoded = encoding.encode(&flat).unwrap();
 
     let mut binary = criterion.benchmark_group("binary");
     binary.throughput(Throughput::Elements(1));
@@ -69,6 +72,12 @@ fn benchmark(criterion: &mut Criterion) {
     });
     binary.bench_function("decode_large_1000_samples", |bencher| {
         bencher.iter(|| encoding.decode(black_box(large_encoded.clone())).unwrap())
+    });
+    binary.bench_function("encode_flat_1000_samples", |bencher| {
+        bencher.iter(|| encoding.encode(black_box(&flat)).unwrap())
+    });
+    binary.bench_function("decode_flat_1000_samples", |bencher| {
+        bencher.iter(|| encoding.decode(black_box(flat_encoded.clone())).unwrap())
     });
     binary.finish();
 
