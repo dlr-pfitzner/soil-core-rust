@@ -1,0 +1,98 @@
+{
+  "format": "soil-conformance-vectors/1",
+  "specification_commit": "81da5b845f754fe65ecea184920d5e6de50c5f12",
+  "python_reference_commit": "3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d",
+  "cases": [
+    {
+      "name": "data_null_root",
+      "json": "{\"value\": null}",
+      "json_roundtrip": "{\"value\": null}"
+    },
+    {
+      "name": "data_integer_42_root",
+      "json": "{\"type\": \"integer\", \"value\": 42}",
+      "json_roundtrip": "{\"type\": \"integer\", \"value\": 42}"
+    },
+    {
+      "name": "data_double_timestamp",
+      "json": "{\"path\": \"a\", \"value\": 1.5, \"time\": 1700000000.125}",
+      "json_roundtrip": "{\"path\": \"a\", \"value\": 1.5, \"time\": 1700000000.125}"
+    },
+    {
+      "name": "data_string_unicode",
+      "json": "{\"path\": [\"telemetry\", \"text\"], \"value\": \"h\\u00e9llo \\u2713\"}",
+      "json_roundtrip": "{\"path\": [\"telemetry\", \"text\"], \"value\": \"h\\u00e9llo \\u2713\"}"
+    },
+    {
+      "name": "data_bytes",
+      "json": "{\"path\": \"blob\", \"type\": \"data\", \"value\": \"AAEC/g==\"}",
+      "json_roundtrip": "{\"path\": \"blob\", \"type\": \"data\", \"value\": \"AAEC/g==\"}"
+    },
+    {
+      "name": "data_path_value",
+      "json": "{\"path\": \"config\", \"value\": [\"uplink\", \"bitrate\"]}",
+      "json_roundtrip": "{\"path\": \"config\", \"value\": [\"uplink\", \"bitrate\"]}"
+    },
+    {
+      "name": "data_list_value",
+      "json": "{\"path\": \"list\", \"type\": \"list\", \"value\": [\"integer\", 1, \"string\", \"two\", \"data\", \"AA==\"]}",
+      "json_roundtrip": "{\"path\": \"list\", \"type\": \"list\", \"value\": [\"integer\", 1, \"string\", \"two\", \"data\", \"AA==\"]}"
+    },
+    {
+      "name": "data_map_value",
+      "json": "{\"path\": \"map\", \"type\": \"map\", \"value\": [\"alpha\", \"integer\", 7, \"beta\", \"double\", 2.5]}",
+      "json_roundtrip": "{\"path\": \"map\", \"type\": \"map\", \"value\": [\"alpha\", \"integer\", 7, \"beta\", \"double\", 2.5]}"
+    },
+    {
+      "name": "data_nested_tree",
+      "json": "{\"path\": \"root\", \"type\": \"integer\", \"value\": 1, \"time\": 10.0, \"children\": {\"child\": {\"value\": \"x\", \"children\": {\"nested\": {\"type\": \"list\", \"value\": [\"integer\", 1, \"string\", \"a\"], \"time\": 20.0}}}}}",
+      "json_roundtrip": "{\"path\": \"root\", \"type\": \"integer\", \"value\": 1, \"time\": 10.0, \"children\": {\"child\": {\"value\": \"x\", \"children\": {\"nested\": {\"type\": \"list\", \"value\": [\"integer\", 1, \"string\", \"a\"], \"time\": 20.0}}}}}"
+    },
+    {
+      "name": "data_extended_counts",
+      "json": "{\"path\": \"extended\", \"samples\": [{\"type\": \"integer\", \"value\": 0, \"time\": 1000.0}, {\"type\": \"integer\", \"value\": 1, \"time\": 1001.0}, {\"type\": \"integer\", \"value\": 2, \"time\": 1002.0}, {\"type\": \"integer\", \"value\": 3, \"time\": 1003.0}, {\"type\": \"integer\", \"value\": 4, \"time\": 1004.0}, {\"type\": \"integer\", \"value\": 5, \"time\": 1005.0}, {\"type\": \"integer\", \"value\": 6, \"time\": 1006.0}, {\"type\": \"integer\", \"value\": 7, \"time\": 1007.0}, {\"type\": \"integer\", \"value\": 8, \"time\": 1008.0}, {\"type\": \"integer\", \"value\": 9, \"time\": 1009.0}, {\"type\": \"integer\", \"value\": 10, \"time\": 1010.0}, {\"type\": \"integer\", \"value\": 11, \"time\": 1011.0}, {\"type\": \"integer\", \"value\": 12, \"time\": 1012.0}, {\"type\": \"integer\", \"value\": 13, \"time\": 1013.0}, {\"type\": \"integer\", \"value\": 14, \"time\": 1014.0}], \"children\": {\"child00\": {\"type\": \"integer\", \"value\": 0, \"time\": 2000.0}, \"child01\": {\"type\": \"integer\", \"value\": 1, \"time\": 2001.0}, \"child02\": {\"type\": \"integer\", \"value\": 2, \"time\": 2002.0}, \"child03\": {\"type\": \"integer\", \"value\": 3, \"time\": 2003.0}, \"child04\": {\"type\": \"integer\", \"value\": 4, \"time\": 2004.0}, \"child05\": {\"type\": \"integer\", \"value\": 5, \"time\": 2005.0}, \"child06\": {\"type\": \"integer\", \"value\": 6, \"time\": 2006.0}, \"child07\": {\"type\": \"integer\", \"value\": 7, \"time\": 2007.0}, \"child08\": {\"type\": \"integer\", \"value\": 8, \"time\": 2008.0}, \"child09\": {\"type\": \"integer\", \"value\": 9, \"time\": 2009.0}, \"child10\": {\"type\": \"integer\", \"value\": 10, \"time\": 2010.0}, \"child11\": {\"type\": \"integer\", \"value\": 11, \"time\": 2011.0}, \"child12\": {\"type\": \"integer\", \"value\": 12, \"time\": 2012.0}, \"child13\": {\"type\": \"integer\", \"value\": 13, \"time\": 2013.0}, \"child14\": {\"type\": \"integer\", \"value\": 14, \"time\": 2014.0}}}",
+      "json_roundtrip": "{\"path\": \"extended\", \"samples\": [{\"type\": \"integer\", \"value\": 0, \"time\": 1000.0}, {\"type\": \"integer\", \"value\": 1, \"time\": 1001.0}, {\"type\": \"integer\", \"value\": 2, \"time\": 1002.0}, {\"type\": \"integer\", \"value\": 3, \"time\": 1003.0}, {\"type\": \"integer\", \"value\": 4, \"time\": 1004.0}, {\"type\": \"integer\", \"value\": 5, \"time\": 1005.0}, {\"type\": \"integer\", \"value\": 6, \"time\": 1006.0}, {\"type\": \"integer\", \"value\": 7, \"time\": 1007.0}, {\"type\": \"integer\", \"value\": 8, \"time\": 1008.0}, {\"type\": \"integer\", \"value\": 9, \"time\": 1009.0}, {\"type\": \"integer\", \"value\": 10, \"time\": 1010.0}, {\"type\": \"integer\", \"value\": 11, \"time\": 1011.0}, {\"type\": \"integer\", \"value\": 12, \"time\": 1012.0}, {\"type\": \"integer\", \"value\": 13, \"time\": 1013.0}, {\"type\": \"integer\", \"value\": 14, \"time\": 1014.0}], \"children\": {\"child00\": {\"type\": \"integer\", \"value\": 0, \"time\": 2000.0}, \"child01\": {\"type\": \"integer\", \"value\": 1, \"time\": 2001.0}, \"child02\": {\"type\": \"integer\", \"value\": 2, \"time\": 2002.0}, \"child03\": {\"type\": \"integer\", \"value\": 3, \"time\": 2003.0}, \"child04\": {\"type\": \"integer\", \"value\": 4, \"time\": 2004.0}, \"child05\": {\"type\": \"integer\", \"value\": 5, \"time\": 2005.0}, \"child06\": {\"type\": \"integer\", \"value\": 6, \"time\": 2006.0}, \"child07\": {\"type\": \"integer\", \"value\": 7, \"time\": 2007.0}, \"child08\": {\"type\": \"integer\", \"value\": 8, \"time\": 2008.0}, \"child09\": {\"type\": \"integer\", \"value\": 9, \"time\": 2009.0}, \"child10\": {\"type\": \"integer\", \"value\": 10, \"time\": 2010.0}, \"child11\": {\"type\": \"integer\", \"value\": 11, \"time\": 2011.0}, \"child12\": {\"type\": \"integer\", \"value\": 12, \"time\": 2012.0}, \"child13\": {\"type\": \"integer\", \"value\": 13, \"time\": 2013.0}, \"child14\": {\"type\": \"integer\", \"value\": 14, \"time\": 2014.0}}}"
+    },
+    {
+      "name": "data_untimed_and_timed_samples",
+      "json": "{\"path\": \"history\", \"samples\": [{\"value\": \"late\", \"time\": 20.0}, {\"value\": \"untimed\"}, {\"value\": \"early\", \"time\": 10.0}]}",
+      "json_roundtrip": "{\"path\": \"history\", \"samples\": [{\"value\": \"early\", \"time\": 10.0}, {\"value\": \"late\", \"time\": 20.0}, {\"value\": \"untimed\"}]}"
+    },
+    {
+      "name": "data_all_header_fields",
+      "json": "{\"path\": \"a\", \"count\": 1, \"depth\": 2, \"time\": 3.0, \"end\": 4.0, \"id\": 5}",
+      "json_roundtrip": "{\"path\": \"a\", \"count\": 1, \"depth\": 2, \"time\": 3.0, \"end\": 4.0, \"id\": 5}"
+    },
+    {
+      "name": "request_all_fields",
+      "json": "{\"message\": \"read\", \"path\": [\"sensor\", \"temperature\"], \"count\": 123, \"depth\": 2, \"time\": 1000.5, \"end\": 2000.25, \"id\": -7}",
+      "json_roundtrip": "{\"message\": \"read\", \"path\": [\"sensor\", \"temperature\"], \"count\": 123, \"depth\": 2, \"time\": 1000.5, \"end\": 2000.25, \"id\": -7}"
+    },
+    {
+      "name": "request_negative_id",
+      "json": "{\"message\": \"read\", \"id\": -1}",
+      "json_roundtrip": "{\"message\": \"read\", \"id\": -1}"
+    },
+    {
+      "name": "deletion",
+      "json": "{\"message\": \"delete\", \"path\": \"old\", \"count\": 0, \"depth\": 0, \"time\": 10.0, \"end\": 20.0}",
+      "json_roundtrip": "{\"message\": \"delete\", \"path\": \"old\", \"count\": 0, \"depth\": 0, \"time\": 10.0, \"end\": 20.0}"
+    },
+    {
+      "name": "subscription_inclusion",
+      "json": "{\"message\": \"include\", \"path\": \"tm\"}",
+      "json_roundtrip": "{\"message\": \"include\", \"path\": \"tm\"}"
+    },
+    {
+      "name": "subscription_exclusion",
+      "json": "{\"message\": \"exclude\", \"path\": [\"tm\", \"demo\"], \"depth\": 2}",
+      "json_roundtrip": "{\"message\": \"exclude\", \"path\": [\"tm\", \"demo\"], \"depth\": 2}"
+    },
+    {
+      "name": "subscription_deletion",
+      "json": "{\"message\": \"clear\", \"path\": \"tm\", \"depth\": 0}",
+      "json_roundtrip": "{\"message\": \"clear\", \"path\": \"tm\", \"depth\": 0}"
+    }
+  ],
+  "encoding": "json"
+}

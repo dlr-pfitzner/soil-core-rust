@@ -102,34 +102,55 @@ async def verify_queries(storage, reference):
             raise AssertionError(f"query {index} differs: {actual} != {expected}")
 
 
-async def python_write(directory, maximum_file_size=None, format_file_name=None):
-    from soil.storage.file import BinarySampleFileFormat, FileStorage
+def sample_format(format_file_name, format_kind):
+    from soil.encoding.json import JsonEncoding
+    from soil.storage.file import BinarySampleFileFormat, TextSampleFileFormat
 
-    format = (
-        BinarySampleFileFormat(fileName=format_file_name)
-        if format_file_name is not None
-        else None
-    )
-    storage = FileStorage(
-        directory, format=format, maximumFileSize=maximum_file_size
-    )
-    await apply_operations(storage)
-
-
-async def verify_python(directory, maximum_file_size=None, format_file_name=None):
-    from soil.storage import InMemoryStorage
-    from soil.storage.file import BinarySampleFileFormat, FileStorage
-
-    reference = InMemoryStorage()
-    try:
-        await apply_operations(reference)
-        format = (
+    if format_kind == "binary":
+        return (
             BinarySampleFileFormat(fileName=format_file_name)
             if format_file_name is not None
             else None
         )
+    if format_kind == "binary-json":
+        return BinarySampleFileFormat(
+            valueEncoding=JsonEncoding(),
+            fileName=format_file_name or "samples.bin",
+        )
+    if format_kind == "text":
+        return TextSampleFileFormat(
+            valueEncoding=JsonEncoding(),
+            fileName=format_file_name or "samples.txt",
+        )
+    raise ValueError(f"unknown sample format {format_kind}")
+
+
+async def python_write(
+    directory, maximum_file_size=None, format_file_name=None, format_kind="binary"
+):
+    from soil.storage.file import FileStorage
+
+    storage = FileStorage(
+        directory,
+        format=sample_format(format_file_name, format_kind),
+        maximumFileSize=maximum_file_size,
+    )
+    await apply_operations(storage)
+
+
+async def verify_python(
+    directory, maximum_file_size=None, format_file_name=None, format_kind="binary"
+):
+    from soil.storage import InMemoryStorage
+    from soil.storage.file import FileStorage
+
+    reference = InMemoryStorage()
+    try:
+        await apply_operations(reference)
         storage = FileStorage(
-            directory, format=format, maximumFileSize=maximum_file_size
+            directory,
+            format=sample_format(format_file_name, format_kind),
+            maximumFileSize=maximum_file_size,
         )
         await verify_queries(storage, reference)
     finally:
@@ -137,7 +158,12 @@ async def verify_python(directory, maximum_file_size=None, format_file_name=None
 
 
 def run_rust(
-    rust_cli, command, directory, maximum_file_size=None, format_file_name=None
+    rust_cli,
+    command,
+    directory,
+    maximum_file_size=None,
+    format_file_name=None,
+    format_kind=None,
 ):
     command_line = [str(rust_cli), command, str(directory)]
     if maximum_file_size is not None:
@@ -145,6 +171,9 @@ def run_rust(
     if format_file_name is not None:
         assert maximum_file_size is not None
         command_line.append(format_file_name)
+    if format_kind is not None:
+        assert format_file_name is not None
+        command_line.append(format_kind)
     result = subprocess.run(
         command_line,
         check=False,
@@ -165,6 +194,49 @@ def file_names(directory):
         for path in directory.rglob("*")
         if path.is_file()
     )
+
+
+async def verify_format_exchange(
+    root, rust_cli, label, format_file_name, format_kind
+):
+    python_directory = root / f"python-{label}"
+    await python_write(
+        python_directory,
+        maximum_file_size=60,
+        format_file_name=format_file_name,
+        format_kind=format_kind,
+    )
+    run_rust(
+        rust_cli,
+        "verify",
+        python_directory,
+        maximum_file_size=60,
+        format_file_name=format_file_name,
+        format_kind=format_kind,
+    )
+    print(f"ok {format_kind} Python FileStorage / Rust FileStorage")
+
+    rust_directory = root / f"rust-{label}"
+    run_rust(
+        rust_cli,
+        "write",
+        rust_directory,
+        maximum_file_size=60,
+        format_file_name=format_file_name,
+        format_kind=format_kind,
+    )
+    await verify_python(
+        rust_directory,
+        maximum_file_size=60,
+        format_file_name=format_file_name,
+        format_kind=format_kind,
+    )
+    print(f"ok {format_kind} Rust FileStorage / Python FileStorage")
+
+    python_files = file_names(python_directory)
+    rust_files = file_names(rust_directory)
+    assert rust_files == python_files, (rust_files, python_files)
+    print(f"ok identical {format_kind} segmented files: {len(python_files)} files")
 
 
 async def main():
@@ -246,6 +318,21 @@ async def main():
         )
         print(
             f"ok identical custom-format segmented files: {len(python_custom_files)} files"
+        )
+
+        await verify_format_exchange(
+            root,
+            args.rust_cli,
+            "binary-json",
+            "samples.bin",
+            "binary-json",
+        )
+        await verify_format_exchange(
+            root,
+            args.rust_cli,
+            "text",
+            "samples.txt",
+            "text",
         )
 
 

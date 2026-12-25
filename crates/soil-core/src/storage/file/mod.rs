@@ -3,6 +3,7 @@ mod format;
 mod naming;
 mod segments;
 mod storage;
+mod text_format;
 
 #[cfg(test)]
 mod async_tests;
@@ -17,3 +18,4 @@ pub use config::FileStorageConfig;
 pub use format::{BinarySampleFileFormat, SampleFileFormat};
 pub use naming::{EscapedFileNaming, FileNaming};
 pub use storage::{FileDurability, FileStorage};
+pub use text_format::TextSampleFileFormat;

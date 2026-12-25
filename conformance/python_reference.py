@@ -111,41 +111,88 @@ def build_cases():
     }
 
 
-def generate(vectors_path):
-    from soil.encoding.binary import BinaryEncoding
+def make_encoding(name):
+    if name == "binary":
+        from soil.encoding.binary import BinaryEncoding
 
-    encoding = BinaryEncoding()
-    cases = [
-        {"name": name, "binary": encoding.encode(message).hex()}
-        for name, message in build_cases().items()
-    ]
+        return BinaryEncoding()
+    if name == "json":
+        from soil.encoding.json import JsonEncoding
+
+        return JsonEncoding()
+    raise ValueError(f"unknown encoding {name}")
+
+
+def assert_same_json(actual, expected, label):
+    if json.loads(actual) != json.loads(expected):
+        raise AssertionError(f"{label}\n{actual}\n{expected}")
+
+
+def generate(vectors_path, encoding_name):
+    encoding = make_encoding(encoding_name)
+    cases = []
+    for name, message in build_cases().items():
+        encoded = encoding.encode(message)
+        if encoding_name == "binary":
+            cases.append({"name": name, "binary": encoded.hex()})
+        else:
+            roundtrip = encoding.encode(encoding.decode(encoded))
+            cases.append(
+                {
+                    "name": name,
+                    "json": encoded.decode("utf-8"),
+                    "json_roundtrip": roundtrip.decode("utf-8"),
+                }
+            )
     document = {
         "format": "soil-conformance-vectors/1",
         "specification_commit": SPECIFICATION_COMMIT,
         "python_reference_commit": PYTHON_COMMIT,
         "cases": cases,
     }
+    if encoding_name != "binary":
+        document["encoding"] = encoding_name
     vectors_path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n")
     print(f"wrote {len(cases)} vectors to {vectors_path}")
 
 
 def verify(vectors_path, rust_cli):
-    from soil.encoding.binary import BinaryEncoding
-
     document = json.loads(vectors_path.read_text())
+    encoding_name = document.get("encoding", "binary")
     messages = build_cases()
-    encoding = BinaryEncoding()
+    encoding = make_encoding(encoding_name)
     for case in document["cases"]:
         name = case["name"]
-        expected = case["binary"]
-        python_encoded = encoding.encode(messages[name]).hex()
-        if python_encoded != expected:
-            raise AssertionError(f"{name}: Python encoding differs\n{python_encoded}\n{expected}")
-        python_decoded = encoding.decode(bytes.fromhex(expected))
-        if encoding.encode(python_decoded).hex() != expected:
-            raise AssertionError(f"{name}: Python decode/re-encode differs")
+        if encoding_name == "binary":
+            expected = case["binary"]
+            python_encoded = encoding.encode(messages[name]).hex()
+            if python_encoded != expected:
+                raise AssertionError(
+                    f"{name}: Python encoding differs\n{python_encoded}\n{expected}"
+                )
+            python_decoded = encoding.decode(bytes.fromhex(expected))
+            if encoding.encode(python_decoded).hex() != expected:
+                raise AssertionError(f"{name}: Python decode/re-encode differs")
+            command = [str(rust_cli), "decode", python_encoded]
+        else:
+            expected = case["json"]
+            python_encoded = encoding.encode(messages[name]).decode("utf-8")
+            assert_same_json(python_encoded, expected, f"{name}: Python encoding differs")
+            python_decoded = encoding.decode(expected.encode("utf-8"))
+            python_roundtrip = encoding.encode(python_decoded).decode("utf-8")
+            assert_same_json(
+                python_roundtrip,
+                case["json_roundtrip"],
+                f"{name}: Python decode/re-encode differs",
+            )
+            command = [
+                str(rust_cli),
+                "decode",
+                expected.encode("utf-8").hex(),
+                "json",
+            ]
         result = subprocess.run(
-            [str(rust_cli), "decode", python_encoded],
+            command,
             check=False,
             capture_output=True,
             text=True,
@@ -153,10 +200,21 @@ def verify(vectors_path, rust_cli):
         if result.returncode != 0:
             raise AssertionError(f"{name}: Rust failed: {result.stderr}")
         rust_encoded = result.stdout.strip()
-        if rust_encoded != expected:
-            raise AssertionError(f"{name}: Rust decode/re-encode differs\n{rust_encoded}\n{expected}")
+        if encoding_name == "binary":
+            if rust_encoded != expected:
+                raise AssertionError(
+                    f"{name}: Rust decode/re-encode differs\n{rust_encoded}\n{expected}"
+                )
+        else:
+            assert_same_json(
+                bytes.fromhex(rust_encoded).decode("utf-8"),
+                python_roundtrip,
+                f"{name}: Rust decode/re-encode differs",
+            )
         print(f"ok {name}")
-    print(f"verified {len(document['cases'])} vectors in both directions")
+    print(
+        f"verified {len(document['cases'])} {encoding_name} vectors in both directions"
+    )
 
 
 def main():
@@ -165,11 +223,12 @@ def main():
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--rust-cli", type=Path)
     parser.add_argument("--generate", action="store_true")
+    parser.add_argument("--encoding", choices=("binary", "json"), default="binary")
     args = parser.parse_args()
     if args.python_core:
         sys.path.insert(0, str(args.python_core / "src"))
     if args.generate:
-        generate(args.vectors)
+        generate(args.vectors, args.encoding)
     else:
         if not args.rust_cli:
             parser.error("--rust-cli is required unless --generate is used")

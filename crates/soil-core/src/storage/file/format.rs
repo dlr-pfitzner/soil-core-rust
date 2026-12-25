@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use bytes::{Bytes, BytesMut};
 
-use crate::encoding::BinaryEncoding;
+use crate::encoding::{BinaryEncoding, ValueEncoding};
 use crate::storage::StorageError;
 use crate::{Sample, Timestamp, Value};
 
@@ -9,7 +11,7 @@ pub(crate) const BINARY_SAMPLE_FILE_NAME: &str = "samples.bin";
 pub(crate) const TEXT_SAMPLE_FILE_NAME: &str = "samples.txt";
 const HEADER_LEN: usize = 12;
 
-fn required_timestamp(sample: &Sample) -> Result<Timestamp, StorageError> {
+pub(crate) fn required_timestamp(sample: &Sample) -> Result<Timestamp, StorageError> {
     sample.timestamp.ok_or_else(|| {
         StorageError::InvalidData("cannot encode a sample without a timestamp".to_owned())
     })
@@ -51,8 +53,33 @@ pub trait SampleFileFormat: Send + Sync {
     }
 }
 
+enum FileValueEncoding {
+    Binary(BinaryEncoding),
+    Custom(Arc<dyn ValueEncoding>),
+}
+
+impl FileValueEncoding {
+    fn encode_value(&self, value: &Value) -> Result<Bytes, crate::encoding::EncodeError> {
+        match self {
+            Self::Binary(encoding) => encoding.encode_value(value),
+            Self::Custom(encoding) => encoding.encode_value(value),
+        }
+    }
+
+    fn decode_value(&self, data: Bytes) -> Result<Value, crate::encoding::DecodeError> {
+        match self {
+            Self::Binary(encoding) => encoding.decode_value(data),
+            Self::Custom(encoding) => encoding.decode_value(data),
+        }
+    }
+
+    fn is_binary(&self) -> bool {
+        matches!(self, Self::Binary(_))
+    }
+}
+
 pub struct BinarySampleFileFormat {
-    encoding: BinaryEncoding,
+    encoding: FileValueEncoding,
     file_name: String,
 }
 
@@ -69,7 +96,21 @@ impl BinarySampleFileFormat {
 
     pub fn with_file_name(file_name: impl Into<String>) -> Self {
         Self {
-            encoding: BinaryEncoding::default(),
+            encoding: FileValueEncoding::Binary(BinaryEncoding::default()),
+            file_name: file_name.into(),
+        }
+    }
+
+    pub fn with_value_encoding(value_encoding: Arc<dyn ValueEncoding>) -> Self {
+        Self::with_value_encoding_and_file_name(value_encoding, BINARY_SAMPLE_FILE_NAME)
+    }
+
+    pub fn with_value_encoding_and_file_name(
+        value_encoding: Arc<dyn ValueEncoding>,
+        file_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            encoding: FileValueEncoding::Custom(value_encoding),
             file_name: file_name.into(),
         }
     }
@@ -135,15 +176,17 @@ impl BinarySampleFileFormat {
         sample: &Sample,
     ) -> Result<(Sample, Bytes), StorageError> {
         let encoded = self.encode_sample(sample)?;
-        if matches!(
-            &sample.value,
-            Value::Null
-                | Value::Integer(_)
-                | Value::Double(_)
-                | Value::String(_)
-                | Value::Data(_)
-                | Value::Path(_)
-        ) {
+        if self.encoding.is_binary()
+            && matches!(
+                &sample.value,
+                Value::Null
+                    | Value::Integer(_)
+                    | Value::Double(_)
+                    | Value::String(_)
+                    | Value::Data(_)
+                    | Value::Path(_)
+            )
+        {
             let timestamp = timestamp_from_file_seconds(file_seconds(required_timestamp(sample)?))?;
             return Ok((Sample::new(sample.value.clone(), Some(timestamp)), encoded));
         }
@@ -178,10 +221,12 @@ impl SampleFileFormat for BinarySampleFileFormat {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     use bytes::Bytes;
 
     use super::BinarySampleFileFormat;
+    use crate::encoding::JsonEncoding;
     use crate::{Path, Sample, Timestamp, Value};
 
     fn time(seconds: f64) -> Timestamp {
@@ -318,6 +363,31 @@ mod tests {
             sample.timestamp,
         );
         assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn custom_value_encoding_is_always_decoded() {
+        let format = BinarySampleFileFormat::with_value_encoding(Arc::new(JsonEncoding::new()));
+        let sample = Sample::new(Value::Integer(5), Some(time(978_307_201.5)));
+        let encoded = format.encode_sample(&sample).unwrap();
+        assert_eq!(&encoded[12..], br#"["integer",5]"#);
+        assert_eq!(format.decode_samples(encoded).unwrap(), vec![sample]);
+
+        let sample = Sample::new(
+            Value::Double(f64::from_bits(0x7ff8_0000_0000_0001)),
+            Some(time(1000.0)),
+        );
+        let (actual, _) = format.roundtrip_sample(&sample).unwrap();
+        let (expected, _) = decoding_roundtrip(&format, &sample);
+        assert_eq!(actual.timestamp, expected.timestamp);
+        let Value::Double(actual) = actual.value else {
+            panic!("double roundtrip changed the value type");
+        };
+        let Value::Double(expected) = expected.value else {
+            panic!("double reference roundtrip changed the value type");
+        };
+        assert_eq!(actual.to_bits(), expected.to_bits());
+        assert_ne!(actual.to_bits(), 0x7ff8_0000_0000_0001);
     }
 
     #[test]

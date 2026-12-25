@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use serde::Deserialize;
-use soil_core::encoding::{BinaryEncoding, MessageEncoding};
+use soil_core::encoding::{BinaryEncoding, JsonEncoding, MessageEncoding};
 use soil_core::{Message, MessageType, Path, Sample, SampleTree, Timestamp, Value};
 
 #[derive(Deserialize)]
@@ -13,7 +13,9 @@ struct VectorFile {
 #[derive(Deserialize)]
 struct VectorCase {
     name: String,
-    binary: String,
+    binary: Option<String>,
+    json: Option<String>,
+    json_roundtrip: Option<String>,
 }
 
 fn time(seconds: f64) -> Timestamp {
@@ -163,7 +165,7 @@ fn python_reference_vectors() {
     assert_eq!(vectors.cases.len(), 18);
     for case in vectors.cases {
         let message = message_for_case(&case.name);
-        let expected = hex::decode(&case.binary).unwrap();
+        let expected = hex::decode(case.binary.as_deref().unwrap()).unwrap();
         let encoded = encoding.encode(&message).unwrap();
         assert_eq!(
             encoded.as_ref(),
@@ -180,6 +182,39 @@ fn python_reference_vectors() {
             expected.as_slice(),
             "{} decode/re-encode",
             case.name
+        );
+    }
+}
+
+fn assert_same_json(actual: &[u8], expected: &str, label: &str) {
+    let actual: serde_json::Value = serde_json::from_slice(actual).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(expected).unwrap();
+    assert_eq!(actual, expected, "{label}");
+}
+
+#[test]
+fn python_json_reference_vectors() {
+    let input = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../conformance/vectors/json.json"
+    ))
+    .unwrap();
+    let vectors: VectorFile = serde_json::from_str(&input).unwrap();
+    let encoding = JsonEncoding::new();
+    assert_eq!(vectors.cases.len(), 18);
+    for case in vectors.cases {
+        let message = message_for_case(&case.name);
+        let expected = case.json.as_deref().unwrap();
+        let encoded = encoding.encode(&message).unwrap();
+        assert_same_json(&encoded, expected, &format!("{} encode", case.name));
+        let decoded = encoding
+            .decode(Bytes::copy_from_slice(expected.as_bytes()))
+            .unwrap_or_else(|error| panic!("{} decode: {error}", case.name));
+        let reencoded = encoding.encode(&decoded).unwrap();
+        assert_same_json(
+            &reencoded,
+            case.json_roundtrip.as_deref().unwrap(),
+            &format!("{} decode/re-encode", case.name),
         );
     }
 }
