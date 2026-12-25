@@ -17,7 +17,7 @@ impl Default for FileStorageConfig {
     fn default() -> Self {
         Self {
             format: Arc::new(BinarySampleFileFormat::new()),
-            naming: Arc::new(EscapedFileNaming),
+            naming: Arc::new(EscapedFileNaming::new()),
             durability: FileDurability::BestEffort,
             maximum_file_size: None,
             multi_process: false,
