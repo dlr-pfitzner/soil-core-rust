@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::components::path::join;
 use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
-use crate::logging::{LogLevel, SimpleLogger};
+use crate::logging::{HierarchicalLogger, LogLevel, SimpleLogger};
 use crate::storage::Query;
 use crate::{Path, Sample, SampleTree, Timestamp, Value};
 
@@ -172,6 +172,10 @@ impl StorageNode {
         let mut path = self.path.clone();
         path.push(name);
         Self::new(self.storage.clone(), path)
+    }
+
+    pub fn logger(&self) -> Result<HierarchicalLogger, ComponentError> {
+        HierarchicalLogger::at_path(self.storage(), self.path.clone())
     }
 
     pub async fn set(

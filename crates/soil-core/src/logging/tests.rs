@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::{DEFAULT_LOG_LEVEL, DefaultLogger, LogLevel, Logger, SimpleLogger};
-use crate::components::{AsyncProvider, ReceiverNode};
+use super::{DEFAULT_LOG_LEVEL, DefaultLogger, HierarchicalLogger, LogLevel, Logger, SimpleLogger};
+use crate::components::{AsyncProvider, AsyncReceiver, ComponentError, ReceiverNode, StorageNode};
 use crate::storage::{MemoryStorage, Query};
 use crate::{Path, Value};
 
@@ -155,5 +155,204 @@ async fn receiver_node_creates_a_logger_at_its_relative_path() {
     assert_eq!(
         current_value(&storage, Path::from(["some", "path", "debug"])).await,
         None
+    );
+}
+
+#[tokio::test]
+async fn hierarchical_logger_stores_levels_and_uses_the_default_after_reset() {
+    let storage = Arc::new(MemoryStorage::new());
+    let logger = HierarchicalLogger::new(storage.clone(), Path::from(["log"]));
+    assert_eq!(logger.local_level().await.unwrap(), None);
+    assert_eq!(logger.effective_level().await.unwrap(), LogLevel::Warning);
+
+    logger.error("Error").await.unwrap();
+    logger.warning("Warning").await.unwrap();
+    logger.info("hidden").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "error"])).await,
+        Some(Value::String("Error".to_owned()))
+    );
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "warning"])).await,
+        Some(Value::String("Warning".to_owned()))
+    );
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "info"])).await,
+        None
+    );
+
+    logger.set_level(Some(LogLevel::Info)).await.unwrap();
+    assert_eq!(logger.local_level().await.unwrap(), Some(LogLevel::Info));
+    assert_eq!(logger.level().await.unwrap(), LogLevel::Info);
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "level"])).await,
+        Some(Value::String("info".to_owned()))
+    );
+    let level_sample =
+        AsyncProvider::current_sample(storage.as_ref(), Path::from(["log", "level"]))
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(level_sample.timestamp.is_some());
+    logger.info("Info").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "info"])).await,
+        Some(Value::String("Info".to_owned()))
+    );
+
+    logger.set_level(None).await.unwrap();
+    assert_eq!(logger.local_level().await.unwrap(), None);
+    assert_eq!(logger.effective_level().await.unwrap(), LogLevel::Warning);
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "level"])).await,
+        Some(Value::Null)
+    );
+    logger.info("discarded").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "info"])).await,
+        Some(Value::String("Info".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn hierarchical_children_inherit_dynamically_and_override_parent_levels() {
+    let storage = Arc::new(MemoryStorage::new());
+    let root = HierarchicalLogger::new(storage.clone(), Path::from(["log"]));
+    let child = root.child("network").unwrap();
+    let grandchild = child.child("tcp").unwrap();
+
+    root.set_level(Some(LogLevel::Info)).await.unwrap();
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Info);
+    assert_eq!(grandchild.effective_level().await.unwrap(), LogLevel::Info);
+    child.info("network").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "network", "info"])).await,
+        Some(Value::String("network".to_owned()))
+    );
+
+    root.set_level(Some(LogLevel::Debug)).await.unwrap();
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Debug);
+    child.set_level(Some(LogLevel::Error)).await.unwrap();
+    root.set_level(Some(LogLevel::Trace)).await.unwrap();
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Error);
+    assert_eq!(grandchild.effective_level().await.unwrap(), LogLevel::Error);
+    grandchild.warning("hidden").await.unwrap();
+    grandchild.error("visible").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "network", "tcp", "warning"])).await,
+        None
+    );
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "network", "tcp", "error"])).await,
+        Some(Value::String("visible".to_owned()))
+    );
+
+    child.set_level(None).await.unwrap();
+    assert_eq!(child.local_level().await.unwrap(), None);
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Trace);
+    assert_eq!(grandchild.effective_level().await.unwrap(), LogLevel::Trace);
+    grandchild.debug("debug").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "network", "tcp", "debug"])).await,
+        Some(Value::String("debug".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn invalid_hierarchical_levels_fall_back_to_the_parent() {
+    let storage = Arc::new(MemoryStorage::new());
+    let root = HierarchicalLogger::new(storage.clone(), Path::from(["log"]));
+    let child = root.child("child").unwrap();
+    root.set_level(Some(LogLevel::Info)).await.unwrap();
+    let level_path = Path::from(["log", "child", "level"]);
+
+    AsyncReceiver::accept_value(
+        storage.as_ref(),
+        Value::String("verbose".to_owned()),
+        level_path.clone(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(child.local_level().await.unwrap(), None);
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Info);
+
+    AsyncReceiver::accept_value(storage.as_ref(), Value::Integer(7), level_path, None)
+        .await
+        .unwrap();
+    assert_eq!(child.local_level().await.unwrap(), None);
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Info);
+    root.set_level(Some(LogLevel::Error)).await.unwrap();
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Error);
+}
+
+#[tokio::test]
+async fn hierarchical_child_levels_are_immediate_and_level_names_are_reserved() {
+    let storage = Arc::new(MemoryStorage::new());
+    let root = HierarchicalLogger::new(storage.clone(), Path::from(["root"]));
+    let child = root
+        .child_with_level("child", LogLevel::Debug)
+        .await
+        .unwrap();
+    assert_eq!(child.local_level().await.unwrap(), Some(LogLevel::Debug));
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Debug);
+    assert_eq!(root.effective_level().await.unwrap(), LogLevel::Warning);
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "child", "level"])).await,
+        Some(Value::String("debug".to_owned()))
+    );
+
+    child.set_level(Some(LogLevel::Error)).await.unwrap();
+    assert_eq!(child.effective_level().await.unwrap(), LogLevel::Error);
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "child", "level"])).await,
+        Some(Value::String("error".to_owned()))
+    );
+    assert!(matches!(
+        root.child("level"),
+        Err(ComponentError::Logging(_))
+    ));
+
+    let trait_child = Logger::child_with_level(&root, "trait", LogLevel::Info)
+        .await
+        .unwrap();
+    assert_eq!(trait_child.level().await.unwrap(), LogLevel::Info);
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "trait", "level"])).await,
+        Some(Value::String("info".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn storage_node_loggers_build_the_full_parent_chain() {
+    let storage = Arc::new(MemoryStorage::new());
+    let root = HierarchicalLogger::new(storage.clone(), Path::from(["log"]));
+    let node = StorageNode::new(storage.clone(), Path::from(["log", "network"]));
+    let logger = node.logger().unwrap();
+    assert_eq!(logger.path(), &Path::from(["log", "network"]));
+    root.set_level(Some(LogLevel::Info)).await.unwrap();
+    assert_eq!(logger.effective_level().await.unwrap(), LogLevel::Info);
+    logger.info("message").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["log", "network", "info"])).await,
+        Some(Value::String("message".to_owned()))
+    );
+
+    let reserved = StorageNode::new(storage.clone(), Path::from(["log", "level"]));
+    assert!(matches!(reserved.logger(), Err(ComponentError::Logging(_))));
+    let other =
+        HierarchicalLogger::at_path(storage.clone(), Path::from(["other", "child"])).unwrap();
+    assert_eq!(other.path(), &Path::from(["other", "child"]));
+    assert_eq!(other.effective_level().await.unwrap(), LogLevel::Warning);
+
+    let trait_logger: Arc<dyn Logger> = Arc::new(other);
+    trait_logger
+        .receiver()
+        .accept_value(Value::String("raw".to_owned()), Path::from(["raw"]), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["raw"])).await,
+        Some(Value::String("raw".to_owned()))
     );
 }
