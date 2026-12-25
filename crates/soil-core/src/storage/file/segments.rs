@@ -5,7 +5,73 @@ use super::format::REFERENCE_DATE_SECONDS;
 use crate::Timestamp;
 use crate::storage::StorageError;
 
-pub(crate) const SAMPLE_FILE_NAME: &str = "samples.bin";
+#[derive(Clone, Debug)]
+pub(crate) struct SegmentFileNames {
+    first: String,
+    prefix: String,
+    suffix: String,
+}
+
+impl SegmentFileNames {
+    pub(crate) fn new(file_name: &str) -> Self {
+        let dot = file_name
+            .rfind('.')
+            .filter(|index| *index > 0)
+            .unwrap_or(file_name.len());
+        Self {
+            first: file_name.to_owned(),
+            prefix: format!("{}-", &file_name[..dot]),
+            suffix: file_name[dot..].to_owned(),
+        }
+    }
+
+    pub(crate) fn first_segment_name(&self) -> &str {
+        &self.first
+    }
+
+    pub(crate) fn file_name(&self, key: Option<i128>) -> String {
+        let Some(key) = key else {
+            return self.first.clone();
+        };
+        let absolute = key.unsigned_abs();
+        let seconds = absolute / 1000;
+        let milliseconds = absolute % 1000;
+        format!(
+            "{}{}{seconds}.{milliseconds:03}{}",
+            self.prefix,
+            if key < 0 { "-" } else { "" },
+            self.suffix
+        )
+    }
+
+    pub(crate) fn key(&self, name: &str) -> Option<i128> {
+        let rest = name
+            .strip_prefix(&self.prefix)?
+            .strip_suffix(&self.suffix)?;
+        let (seconds, milliseconds) = rest.split_once('.')?;
+        if milliseconds.len() != 3 || !milliseconds.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let (negative, digits) = seconds
+            .strip_prefix('-')
+            .map_or((false, seconds), |digits| (true, digits));
+        if digits.is_empty()
+            || digits.len() > 16
+            || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let seconds = digits.parse::<i128>().ok()?;
+        let milliseconds = milliseconds.parse::<i128>().ok()?;
+        let key = seconds.checked_mul(1000)?.checked_add(milliseconds)?;
+        let key = if negative { -key } else { key };
+        (self.file_name(Some(key)) == name).then_some(key)
+    }
+
+    pub(crate) fn is_segment_name(&self, name: &str) -> bool {
+        name == self.first || self.key(name).is_some()
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct Segment {
@@ -14,10 +80,10 @@ pub(crate) struct Segment {
 }
 
 impl Segment {
-    pub(crate) fn new(directory: &FilePath, key: Option<i128>) -> Self {
+    pub(crate) fn new(directory: &FilePath, key: Option<i128>, names: &SegmentFileNames) -> Self {
         Self {
             key,
-            path: directory.join(segment_file_name(key)),
+            path: directory.join(names.file_name(key)),
         }
     }
 }
@@ -75,41 +141,9 @@ pub(crate) fn segment_key(timestamp: Timestamp) -> i128 {
     milliseconds.clamp(i64::MIN as f64, i64::MAX as f64) as i128
 }
 
-pub(crate) fn segment_file_name(key: Option<i128>) -> String {
-    let Some(key) = key else {
-        return SAMPLE_FILE_NAME.to_owned();
-    };
-    let negative = key < 0;
-    let absolute = key.abs();
-    let seconds = absolute / 1000;
-    let milliseconds = absolute % 1000;
-    format!(
-        "samples-{}{seconds}.{milliseconds:03}.bin",
-        if negative { "-" } else { "" }
-    )
-}
-
-pub(crate) fn segment_file_key(name: &str) -> Option<i128> {
-    let rest = name.strip_prefix("samples-")?.strip_suffix(".bin")?;
-    let (seconds, milliseconds) = rest.split_once('.')?;
-    if milliseconds.len() != 3 || !milliseconds.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let (negative, digits) = seconds
-        .strip_prefix('-')
-        .map_or((false, seconds), |digits| (true, digits));
-    if digits.is_empty() || digits.len() > 16 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let seconds = digits.parse::<i128>().ok()?;
-    let milliseconds = milliseconds.parse::<i128>().ok()?;
-    let key = seconds.checked_mul(1000)?.checked_add(milliseconds)?;
-    let key = if negative { -key } else { key };
-    (segment_file_name(Some(key)) == name).then_some(key)
-}
-
 fn visit_segments(
     directory: &FilePath,
+    names: &SegmentFileNames,
     mut visitor: impl FnMut(Option<i128>),
 ) -> Result<(), StorageError> {
     let entries = match fs::read_dir(directory) {
@@ -123,10 +157,10 @@ fn visit_segments(
         let Some(name) = name.to_str() else {
             continue;
         };
-        let key = if name == SAMPLE_FILE_NAME {
+        let key = if name == names.first_segment_name() {
             Some(None)
         } else {
-            segment_file_key(name).map(Some)
+            names.key(name).map(Some)
         };
         if let Some(key) = key {
             visitor(key);
@@ -135,21 +169,29 @@ fn visit_segments(
     Ok(())
 }
 
-pub(crate) fn segments(directory: &FilePath) -> Result<Vec<Segment>, StorageError> {
+pub(crate) fn segments(
+    directory: &FilePath,
+    names: &SegmentFileNames,
+) -> Result<Vec<Segment>, StorageError> {
     let mut segments = Vec::new();
-    visit_segments(directory, |key| segments.push(Segment::new(directory, key)))?;
+    visit_segments(directory, names, |key| {
+        segments.push(Segment::new(directory, key, names));
+    })?;
     segments.sort_by_key(|segment| segment.key);
     Ok(segments)
 }
 
-pub(crate) fn newest_segment(directory: &FilePath) -> Result<Option<Segment>, StorageError> {
+pub(crate) fn newest_segment(
+    directory: &FilePath,
+    names: &SegmentFileNames,
+) -> Result<Option<Segment>, StorageError> {
     let mut newest = None;
-    visit_segments(directory, |key| {
+    visit_segments(directory, names, |key| {
         if newest.is_none_or(|current| key > current) {
             newest = Some(key);
         }
     })?;
-    Ok(newest.map(|key| Segment::new(directory, key)))
+    Ok(newest.map(|key| Segment::new(directory, key, names)))
 }
 
 #[cfg(test)]
@@ -157,11 +199,12 @@ mod tests {
     use std::fs;
 
     use super::super::test_support::TestDirectory;
-    use super::{
-        SampleRange, Segment, bounds, newest_segment, segment_file_key, segment_file_name,
-        segment_key,
-    };
+    use super::{SampleRange, Segment, SegmentFileNames, bounds, newest_segment, segment_key};
     use crate::Timestamp;
+
+    fn names() -> SegmentFileNames {
+        SegmentFileNames::new("samples.bin")
+    }
 
     fn time(seconds: f64) -> Timestamp {
         Timestamp::from_unix_seconds(seconds).unwrap()
@@ -196,13 +239,13 @@ mod tests {
     #[test]
     fn segmented_sample_file_names_are_recognized_canonically() {
         assert_eq!(
-            segment_file_key("samples-1764240002.250.bin"),
+            names().key("samples-1764240002.250.bin"),
             Some(1_764_240_002_250)
         );
-        assert_eq!(segment_file_key("samples--1.001.bin"), Some(-1001));
-        assert_eq!(segment_file_key("samples-0.000.bin"), Some(0));
-        assert_eq!(segment_file_name(Some(-1001)), "samples--1.001.bin");
-        assert_eq!(segment_file_name(None), "samples.bin");
+        assert_eq!(names().key("samples--1.001.bin"), Some(-1001));
+        assert_eq!(names().key("samples-0.000.bin"), Some(0));
+        assert_eq!(names().file_name(Some(-1001)), "samples--1.001.bin");
+        assert_eq!(names().file_name(None), "samples.bin");
         for name in [
             "samples.bin",
             "samples-01.000.bin",
@@ -211,8 +254,33 @@ mod tests {
             "samples-notes.bin",
             "other-1.000.bin",
         ] {
-            assert_eq!(segment_file_key(name), None, "{name}");
+            assert_eq!(names().key(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn custom_segment_file_names_match_the_reference_rules() {
+        let names = SegmentFileNames::new("values.data.jsonl");
+        assert_eq!(names.file_name(None), "values.data.jsonl");
+        assert_eq!(names.file_name(Some(-1001)), "values.data--1.001.jsonl");
+        assert_eq!(
+            names.key("values.data-1764240002.250.jsonl"),
+            Some(1_764_240_002_250)
+        );
+        assert!(names.is_segment_name("values.data.jsonl"));
+        assert!(names.is_segment_name("values.data-1.000.jsonl"));
+        for name in [
+            "values.data-01.000.jsonl",
+            "values.data--0.000.jsonl",
+            "values.data-1.00.jsonl",
+            "values-1.000.jsonl",
+            "samples-1.000.bin",
+        ] {
+            assert!(!names.is_segment_name(name), "{name}");
+        }
+        let without_extension = SegmentFileNames::new("values");
+        assert_eq!(without_extension.file_name(Some(1000)), "values-1.000");
+        assert_eq!(without_extension.key("values-1.000"), Some(1000));
     }
 
     #[test]
@@ -230,35 +298,35 @@ mod tests {
         }
 
         assert_eq!(
-            newest_segment(&directory)
+            newest_segment(&directory, &names())
                 .unwrap()
                 .map(|segment| segment.key),
             Some(Some(2000))
         );
         fs::remove_file(directory.join("samples-2.000.bin")).unwrap();
         assert_eq!(
-            newest_segment(&directory)
+            newest_segment(&directory, &names())
                 .unwrap()
                 .map(|segment| segment.key),
             Some(Some(-1001))
         );
         fs::remove_file(directory.join("samples--1.001.bin")).unwrap();
         assert_eq!(
-            newest_segment(&directory)
+            newest_segment(&directory, &names())
                 .unwrap()
                 .map(|segment| segment.key),
             Some(None)
         );
         fs::remove_file(directory.join("samples.bin")).unwrap();
-        assert!(newest_segment(&directory).unwrap().is_none());
+        assert!(newest_segment(&directory, &names()).unwrap().is_none());
     }
 
     #[test]
     fn ranges_use_conservative_segment_bounds() {
         let segments = vec![
-            Segment::new(std::path::Path::new("node"), None),
-            Segment::new(std::path::Path::new("node"), Some(1000)),
-            Segment::new(std::path::Path::new("node"), Some(2000)),
+            Segment::new(std::path::Path::new("node"), None, &names()),
+            Segment::new(std::path::Path::new("node"), Some(1000), &names()),
+            Segment::new(std::path::Path::new("node"), Some(2000), &names()),
         ];
         assert_eq!(bounds(&segments, 0).upper, Some(1000));
         assert_eq!(bounds(&segments, 1).lower, Some(1000));

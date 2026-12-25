@@ -3,10 +3,13 @@ use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
 
-use super::format::BinarySampleFileFormat;
 use super::test_support::{TestDirectory, example_tree, pruned, time, values};
-use super::{EscapedFileNaming, FileDurability, FileNaming, FileStorage};
+use super::{
+    BinarySampleFileFormat, EscapedFileNaming, FileDurability, FileNaming, FileStorage,
+    FileStorageConfig, SampleFileFormat,
+};
 use crate::components::{Provider, Storage};
+use crate::encoding::BinaryEncoding;
 use crate::storage::{MemoryStorage, Query, StorageError};
 use crate::{Path, Sample, SampleTree, Value};
 
@@ -32,6 +35,65 @@ impl FileNaming for FixedNaming {
     fn component_for_directory_name(&self, _name: &str) -> Option<String> {
         None
     }
+}
+
+struct ValuesOnlyFormat;
+
+impl SampleFileFormat for ValuesOnlyFormat {
+    fn file_name(&self) -> &str {
+        "values.bin"
+    }
+
+    fn encode_sample(&self, sample: &Sample) -> Result<Bytes, StorageError> {
+        let value = BinaryEncoding::default()
+            .encode_value(&sample.value)
+            .map_err(|error| StorageError::Codec(error.to_string()))?;
+        let count = u32::try_from(value.len()).map_err(|_| {
+            StorageError::InvalidData("encoded value exceeds the 32-bit file length".to_owned())
+        })?;
+        let mut encoded = BytesMut::with_capacity(4 + value.len());
+        encoded.extend_from_slice(&count.to_le_bytes());
+        encoded.extend_from_slice(&value);
+        Ok(encoded.freeze())
+    }
+
+    fn decode_samples(&self, data: Bytes) -> Result<Vec<Sample>, StorageError> {
+        let mut samples = Vec::new();
+        let mut index = 0;
+        while index < data.len() {
+            if data.len() - index < 4 {
+                return Err(StorageError::InvalidData(
+                    "sample file ends within a header".to_owned(),
+                ));
+            }
+            let mut count_bytes = [0; 4];
+            count_bytes.copy_from_slice(&data[index..index + 4]);
+            let count = u32::from_le_bytes(count_bytes) as usize;
+            index += 4;
+            let end = index.checked_add(count).ok_or_else(|| {
+                StorageError::InvalidData("sample length overflows the file length".to_owned())
+            })?;
+            if end > data.len() {
+                return Err(StorageError::InvalidData(
+                    "sample file ends within a value".to_owned(),
+                ));
+            }
+            let value = BinaryEncoding::default()
+                .decode_value(data.slice(index..end))
+                .map_err(|error| StorageError::Codec(error.to_string()))?;
+            samples.push(Sample::new(value, Some(time(0.0))));
+            index = end;
+        }
+        Ok(samples)
+    }
+}
+
+fn values_only_format() -> Arc<dyn SampleFileFormat> {
+    Arc::new(ValuesOnlyFormat)
+}
+
+fn binary_format_with_name(name: &str) -> Arc<dyn SampleFileFormat> {
+    Arc::new(BinarySampleFileFormat::with_file_name(name))
 }
 
 #[test]
@@ -148,6 +210,154 @@ fn custom_naming_rejects_unsafe_directory_names() {
         ));
         assert!(!directory.exists(), "{name:?}");
     }
+}
+
+#[test]
+fn custom_format_combines_with_naming_durability_and_reopen() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let path = Path::from(["root", "Room", "a/b"]);
+    let config = || {
+        FileStorageConfig::default()
+            .with_format(values_only_format())
+            .with_naming(Arc::new(PrefixedNaming))
+            .with_durability(FileDurability::SyncFilesAndDirectories)
+    };
+    let storage = FileStorage::with_config(&directory, config()).unwrap();
+    accept_value(&storage, &path, 1, 1.0).unwrap();
+    accept_value(&storage, &path, 2, 2.0).unwrap();
+
+    let node = directory.join("xroot").join("x^room").join("xa%2Fb");
+    assert_eq!(file_names(&node), vec!["values.bin"]);
+    assert_eq!(values(&storage, &path), vec![Value::Integer(2)]);
+    drop(storage);
+
+    let reopened = FileStorage::with_config(&directory, config()).unwrap();
+    assert_eq!(values(&reopened, &path), vec![Value::Integer(2)]);
+    let default = FileStorage::with_naming(&directory, Arc::new(PrefixedNaming));
+    assert_eq!(
+        default
+            .read(&Query::new(Path::from(["root"])))
+            .unwrap()
+            .total_samples(),
+        0
+    );
+    reopened.delete(&Query::new(Path::from(["root"]))).unwrap();
+    assert!(!directory.join("xroot").exists());
+}
+
+#[test]
+fn custom_binary_file_name_is_used_for_segments_and_reopen() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let storage = FileStorage::with_maximum_file_size_and_format(
+        &directory,
+        30,
+        binary_format_with_name("values.data.bin"),
+    )
+    .unwrap();
+    for value in 0..5 {
+        accept_value(&storage, &path, value, value as f64).unwrap();
+    }
+    assert_eq!(
+        file_names(&directory.join("node")),
+        vec![
+            "values.data-2.000.bin",
+            "values.data-4.000.bin",
+            "values.data.bin",
+        ]
+    );
+    let expected = (0..5).map(Value::Integer).collect::<Vec<_>>();
+    assert_eq!(values(&storage, &path), expected);
+    drop(storage);
+
+    let reopened =
+        FileStorage::with_format(&directory, binary_format_with_name("values.data.bin")).unwrap();
+    assert_eq!(values(&reopened, &path), expected);
+    assert_eq!(
+        FileStorage::new(&directory)
+            .read(&Query::new(path))
+            .unwrap()
+            .total_samples(),
+        0
+    );
+}
+
+#[test]
+fn custom_format_rejects_unsafe_file_names() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    for name in [
+        "",
+        ".",
+        "..",
+        "../escape",
+        "a/b",
+        "a\\b",
+        "/tmp/escape",
+        "C:escape",
+        "a\0b",
+    ] {
+        assert!(matches!(
+            FileStorage::with_format(&directory, binary_format_with_name(name)),
+            Err(StorageError::InvalidData(_))
+        ));
+        assert!(!directory.exists(), "{name:?}");
+    }
+}
+
+#[test]
+fn sample_file_names_are_reserved_for_custom_naming() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    for name in [
+        "values.data.bin",
+        "values.data-1.000.bin",
+        "samples.bin",
+        "samples-1.000.bin",
+        "samples.txt",
+        "samples-1.000.txt",
+    ] {
+        let storage = FileStorage::with_config(
+            &directory,
+            FileStorageConfig::default()
+                .with_format(binary_format_with_name("values.data.bin"))
+                .with_naming(Arc::new(FixedNaming(name))),
+        )
+        .unwrap();
+        assert!(matches!(
+            accept_value(&storage, &Path::from(["root"]), 1, 1.0),
+            Err(StorageError::InvalidData(_))
+        ));
+        assert!(!directory.exists(), "{name:?}");
+    }
+}
+
+#[test]
+fn custom_format_samples_are_independently_concatenable() {
+    let format = ValuesOnlyFormat;
+    let samples = vec![
+        Sample::new(Value::Integer(1), Some(time(1.0))),
+        Sample::new(Value::from("x"), Some(time(2.0))),
+    ];
+    let encoded = format.encode_samples(&samples).unwrap();
+    let separate = samples
+        .iter()
+        .map(|sample| format.encode_sample(sample))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .concat();
+    assert_eq!(encoded.as_ref(), separate.as_slice());
+    let decoded = format.decode_samples(encoded).unwrap();
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].value, Value::Integer(1));
+    assert_eq!(decoded[1].value, Value::from("x"));
+    assert!(
+        decoded
+            .iter()
+            .all(|sample| sample.timestamp == Some(time(0.0)))
+    );
 }
 
 #[test]
@@ -820,6 +1030,21 @@ fn maximum_file_size_must_be_positive() {
             temporary.storage_directory(),
             0,
             Arc::new(EscapedFileNaming),
+        ),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        FileStorage::with_maximum_file_size_and_format(
+            temporary.storage_directory(),
+            0,
+            binary_format_with_name("values.bin"),
+        ),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        FileStorage::with_config(
+            temporary.storage_directory(),
+            FileStorageConfig::default().with_maximum_file_size(0),
         ),
         Err(StorageError::InvalidData(_))
     ));

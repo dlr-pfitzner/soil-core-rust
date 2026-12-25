@@ -5,7 +5,10 @@ mod node;
 mod query;
 
 pub use error::StorageError;
-pub use file::{EscapedFileNaming, FileDurability, FileNaming, FileStorage};
+pub use file::{
+    BinarySampleFileFormat, EscapedFileNaming, FileDurability, FileNaming, FileStorage,
+    FileStorageConfig, SampleFileFormat,
+};
 pub use memory::{CurrentStateStorage, MemoryStorage, SharedStorage};
 pub use query::Query;
 

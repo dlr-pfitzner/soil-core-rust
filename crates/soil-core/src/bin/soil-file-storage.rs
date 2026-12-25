@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::Path as FilePath;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use soil_core::components::{Provider, Storage};
-use soil_core::storage::{FileStorage, MemoryStorage, Query, StorageError};
+use soil_core::storage::{
+    BinarySampleFileFormat, FileStorage, FileStorageConfig, MemoryStorage, Query, StorageError,
+};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 
 fn time(seconds: f64) -> Timestamp {
@@ -122,21 +125,27 @@ fn pruned(tree: &SampleTree) -> SampleTree {
 fn file_storage(
     directory: &FilePath,
     maximum_file_size: Option<u64>,
+    format_file_name: Option<&str>,
 ) -> Result<FileStorage, StorageError> {
-    match maximum_file_size {
-        Some(maximum) => FileStorage::with_maximum_file_size(directory, maximum),
-        None => Ok(FileStorage::new(directory)),
+    let mut config = FileStorageConfig::default();
+    if let Some(maximum) = maximum_file_size {
+        config = config.with_maximum_file_size(maximum);
     }
+    if let Some(file_name) = format_file_name {
+        config = config.with_format(Arc::new(BinarySampleFileFormat::with_file_name(file_name)));
+    }
+    FileStorage::with_config(directory, config)
 }
 
 fn write(
     directory: &FilePath,
     maximum_file_size: Option<u64>,
+    format_file_name: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let storage = file_storage(directory, maximum_file_size)?;
+    let storage = file_storage(directory, maximum_file_size, format_file_name)?;
     apply_operations(&storage)?;
     drop(storage);
-    let reopened = file_storage(directory, maximum_file_size)?;
+    let reopened = file_storage(directory, maximum_file_size, format_file_name)?;
     for query in queries() {
         reopened.read(&query)?;
     }
@@ -147,10 +156,11 @@ fn write(
 fn verify(
     directory: &FilePath,
     maximum_file_size: Option<u64>,
+    format_file_name: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let reference = MemoryStorage::new();
     apply_operations(&reference)?;
-    let storage = file_storage(directory, maximum_file_size)?;
+    let storage = file_storage(directory, maximum_file_size, format_file_name)?;
     for query in queries() {
         let actual = storage.read(&query)?;
         let expected = reference.read(&query)?;
@@ -170,12 +180,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .next()
         .map(|value| value.parse::<u64>())
         .transpose()?;
+    let format_file_name = arguments.next();
     if arguments.next().is_some() {
-        return Err("usage: soil-file-storage write|verify <directory> [maximum-file-size]".into());
+        return Err(
+            "usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name]"
+                .into(),
+        );
     }
     match command.as_str() {
-        "write" => write(FilePath::new(&directory), maximum_file_size),
-        "verify" => verify(FilePath::new(&directory), maximum_file_size),
-        _ => Err("usage: soil-file-storage write|verify <directory> [maximum-file-size]".into()),
+        "write" => write(
+            FilePath::new(&directory),
+            maximum_file_size,
+            format_file_name.as_deref(),
+        ),
+        "verify" => verify(
+            FilePath::new(&directory),
+            maximum_file_size,
+            format_file_name.as_deref(),
+        ),
+        _ => Err(
+            "usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name]"
+                .into(),
+        ),
     }
 }

@@ -1,0 +1,50 @@
+use std::sync::Arc;
+
+use super::format::{BinarySampleFileFormat, SampleFileFormat};
+use super::naming::{EscapedFileNaming, FileNaming};
+use super::storage::FileDurability;
+
+#[derive(Clone)]
+pub struct FileStorageConfig {
+    pub(crate) format: Arc<dyn SampleFileFormat>,
+    pub(crate) naming: Arc<dyn FileNaming>,
+    pub(crate) durability: FileDurability,
+    pub(crate) maximum_file_size: Option<u64>,
+}
+
+impl Default for FileStorageConfig {
+    fn default() -> Self {
+        Self {
+            format: Arc::new(BinarySampleFileFormat::new()),
+            naming: Arc::new(EscapedFileNaming),
+            durability: FileDurability::BestEffort,
+            maximum_file_size: None,
+        }
+    }
+}
+
+impl FileStorageConfig {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_format(mut self, format: Arc<dyn SampleFileFormat>) -> Self {
+        self.format = format;
+        self
+    }
+
+    pub fn with_naming(mut self, naming: Arc<dyn FileNaming>) -> Self {
+        self.naming = naming;
+        self
+    }
+
+    pub fn with_durability(mut self, durability: FileDurability) -> Self {
+        self.durability = durability;
+        self
+    }
+
+    pub fn with_maximum_file_size(mut self, maximum: u64) -> Self {
+        self.maximum_file_size = Some(maximum);
+        self
+    }
+}
