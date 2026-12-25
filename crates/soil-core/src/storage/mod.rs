@@ -1,7 +1,7 @@
 mod error;
 mod file;
 mod memory;
-mod node;
+pub(crate) mod node;
 mod query;
 
 pub use error::StorageError;

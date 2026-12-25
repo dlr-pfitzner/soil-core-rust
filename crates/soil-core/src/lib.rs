@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod components;
 pub mod data;
+pub mod debug;
 pub mod encoding;
 pub mod framing;
 pub mod logging;
@@ -10,7 +11,7 @@ pub mod subscriptions;
 pub mod transport;
 
 pub use data::{
-    ConversionError, Path, Sample, SampleTree, SampleTreeConvertible, Timestamp, Value,
+    ConversionError, Path, Sample, SampleTree, SampleTreeConvertible, Timestamp, Tree, Value,
     ValueConvertible, ValueType,
 };
 pub use messaging::{Message, MessageType};
@@ -46,7 +47,7 @@ pub mod timestamp {
 }
 
 pub mod tree {
-    pub use crate::data::{Sample, SampleTree};
+    pub use crate::data::{Sample, SampleTree, Tree};
 }
 
 pub mod value {

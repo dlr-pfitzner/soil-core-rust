@@ -3,6 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::LogLevel;
+use super::format::format_message;
 use crate::components::{AsyncReceiver, ComponentError, ReceiverNode};
 use crate::{Path, Timestamp, Value};
 
@@ -13,6 +14,19 @@ pub trait Logger: Send + Sync {
     async fn set_level(&self, level: Option<LogLevel>) -> Result<(), ComponentError>;
     async fn level(&self) -> Result<LogLevel, ComponentError>;
     async fn log(&self, level: LogLevel, message: &str) -> Result<(), ComponentError>;
+
+    async fn log_formatted(
+        &self,
+        level: LogLevel,
+        message: &str,
+        arguments: &[String],
+    ) -> Result<(), ComponentError> {
+        if level < self.level().await? {
+            return Ok(());
+        }
+        self.log(level, &format_message(message, arguments)).await
+    }
+
     fn child(&self, component: &str) -> Result<Arc<dyn Logger>, ComponentError>;
 
     async fn child_with_level(
