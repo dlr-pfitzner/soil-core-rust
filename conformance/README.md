@@ -260,6 +260,10 @@ python3 conformance/composition_live_swift.py \
 
 The pinned Java and Swift references do not provide `CompositeComponent` or `StoragePeer`. The peer routers exist only in these conformance runners and do not claim additional reference APIs. The suites verify the complete client direction, including requester-provider prefixing, against a Rust host; hosted Java/Swift composition remains open. CI runs both clients against their pinned references.
 
+## Logging reference tests
+
+`crates/soil-core/src/logging/tests.rs` covers behavioral cases from the pinned Python/Java/Swift logging tests in Rust. It checks all five level names and priorities, strict normative parsing, default and explicit thresholds, timestamped string samples and exact paths, simple-child level snapshots, hierarchical parent inheritance and overrides, null reset, invalid-level fallback, immediate child-with-level visibility, the reserved `level` child and receiver/storage node convenience constructors. These are behavioral reference tests; no additional cross-language logging runner is claimed.
+
 ## Response and parser hardening
 
 `crates/soil-core/src/components/convenience_tests.rs` covers the sync/async receiver, provider and storage defaults and the generic node helpers. Query-recording tests check exact paths, intervals, depths and counts, including the normative current-value query with `count = 1` and no start/end. Behavioral tests cover relative node paths, null versus missing values, future-dated samples, history/tree deletion and all 15 typed child factories. The pinned Python reference uses `Timestamp.current()` for some of these convenience methods; Rust follows the normative `Docs/Messages.md` definition and the Java/Swift behavior instead, as recorded in the compatibility profile.

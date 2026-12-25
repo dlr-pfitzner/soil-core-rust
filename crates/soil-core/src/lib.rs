@@ -3,6 +3,7 @@ pub mod components;
 pub mod data;
 pub mod encoding;
 pub mod framing;
+pub mod logging;
 pub mod messaging;
 pub mod storage;
 pub mod subscriptions;

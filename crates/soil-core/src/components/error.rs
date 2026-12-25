@@ -15,6 +15,8 @@ pub enum ComponentError {
     Remote(String),
     #[error("component composition failed: {0}")]
     Composition(String),
+    #[error("logging failed: {0}")]
+    Logging(String),
     #[error("no request ID is available")]
     RequestIdExhausted,
 }

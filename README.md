@@ -7,7 +7,7 @@ This project implements SOIL as a layered, interoperable component model. It doe
 ## Architecture
 
 ```text
-Components: Receiver · Provider · Storage · Distributor · Requester · Subscriber · Observable · Nodes · Composition
+Components: Receiver · Provider · Storage · Distributor · Requester · Subscriber · Observable · Nodes · Composition · Logging
                          ↕
                Hosted / Remote Components
                          ↕
@@ -28,6 +28,7 @@ The crate mirrors the SOIL layers and keeps each component in its own file:
 
 - `data/`: values, paths, timestamps, samples and sample trees
 - `components/`: component roles, observable storage, node views and composition
+- `logging/`: log levels, receiver loggers and hierarchical storage loggers
 - `storage/`: query model, in-memory storage and segmented file storage
 - `subscriptions/`: hierarchical inclusion, exclusion and rule-deletion trees
 - `adapters/`: hosted and remote storage and observable storage
@@ -71,6 +72,7 @@ The first vertical slice contains:
 - Hosted and remote observable storage with response/update demultiplexing and live Python interoperability in both directions
 - Sync/async receiver, provider and storage convenience defaults for values, samples, current trees and deletion
 - Generic and typed receiver, provider and storage nodes with relative path views, node convenience helpers and typed child factories; typed variants cover Int, Double, String, Data and Path
+- Logging with the five normative levels, timestamped string samples, simple/default receiver loggers and hierarchical storage loggers with persisted and inherited levels
 - Nodes and composition with validated mounts, tree splitting and read merging, delete routing, filtered/unfiltered distribution, requester/subscriber prefixing, rule history, `resubscribe` and duplicate-delivery suppression
 - Concurrent accept, read, delete and rule-forwarding fan-out in the current task, with mount-ordered results and no additional runtime or dependency requirement
 - Python-reference composition and TM/TC scenarios ported to Rust, plus loopback verification of all composition roles through `RemoteObservableStorage`
@@ -109,6 +111,8 @@ Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStor
 `ReceiverNode` and `StorageNode` provide `set`, `set_null`, `set_sample`, `set_samples` and `set_tree`. `ProviderNode` and `StorageNode` provide `sample`, `current_sample`, `current_value`, `current_tree` and `is_null`; storage nodes also provide `delete_history` and `delete_tree`. Generic receiver, provider and storage nodes have `int_child`, `double_child`, `string_child`, `data_child` and `path_child` factories.
 
 `TypedReceiverNode<T>`, `TypedProviderNode<T>` and `TypedStorageNode<T>` provide typed `set`/`get` convenience methods over the generic nodes. Aliases such as `IntStorageNode` and `StringProviderNode` cover Int, Double, String, Data and Path. A typed `get` inspects only the newest sample and returns `None` when no value exists or its type differs, even if an older sample matches. Custom `NodeValue` markers can add other conversions.
+
+`SimpleLogger` and `DefaultLogger` filter messages through a non-persistent atomic level and write timestamped strings to `<path>/<level>`. `ReceiverNode::logger(level)` creates one at the node path. Simple child loggers snapshot the current parent level; `child_with_level` overrides it without changing the parent. `HierarchicalLogger` instead stores an optional string level at `<path>/level`, writes null to restore inheritance and reads the effective level for every message. Missing, null, incorrectly typed and unknown levels inherit from the parent, with `warning` as the root default. The child name `level` is rejected. `HierarchicalLogger::at_path` and `StorageNode::logger()` build the complete parent chain, while `HierarchicalLogger::new` creates a logger at the supplied path without additional parents. All loggers expose `trace`, `debug`, `info`, `warning`, `warn` and `error` through the object-safe `Logger` trait. Formatted messages use Rust's `format!` at the call site rather than printf-style varargs.
 
 `CompositeComponent` takes explicit `ComponentRoles` because Rust has no runtime role inspection. Its `set_observable` only forwards subscription rules; when the peer is a standalone `RemoteObservableStorage`, also set that remote's receiver to the composite so updates arrive. A `StoragePeer` instead hosts the local roles and passes incoming data to the composite automatically. Mount components before the peer subscribes and call `resubscribe` after replacing the peer connection. Applications must prevent echo loops. Accept, read, delete and rule forwarding poll affected mounts concurrently in the current task; read results and errors retain mount order. `resubscribe` remains sequential, matching the Python reference.
 
