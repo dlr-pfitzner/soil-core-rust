@@ -260,6 +260,10 @@ python3 conformance/composition_live_swift.py \
 
 The pinned Java and Swift references do not provide `CompositeComponent` or `StoragePeer`. The peer routers exist only in these conformance runners and do not claim additional reference APIs. The suites verify the complete client direction, including requester-provider prefixing, against a Rust host; hosted Java/Swift composition remains open. CI runs both clients against their pinned references.
 
+## Conversion reference tests
+
+`crates/soil-core/src/data/convertible_tests.rs` and `crates/soil-core/src/components/convertible_tests.rs` cover behavioral cases from the pinned Python/Swift conversion APIs. They check primitive roundtrips, exact integer limits without clamping, floating-point overflow and non-finite values, nested optionals, invalid container elements, path/list distinctions, independent custom value/tree representations, newest-sample selection, recursive timestamping and convertible merges. Sync and async component tests cover converted accepts, current values/trees, filtered typed samples, error propagation and actual async trait objects. These are behavioral reference tests; no automatic Serde/Codable compatibility or additional cross-language conversion runner is claimed.
+
 ## Logging reference tests
 
 `crates/soil-core/src/logging/tests.rs` covers behavioral cases from the pinned Python/Java/Swift logging tests in Rust. It checks all five level names and priorities, strict normative parsing, default and explicit thresholds, timestamped string samples and exact paths, simple-child level snapshots, hierarchical parent inheritance and overrides, null reset, invalid-level fallback, immediate child-with-level visibility, the reserved `level` child and receiver/storage node convenience constructors. Additional cases cover `NoLogger` level retention and independent children, empty `OptionalLogger` no-op behavior, delegation of paths/receivers/levels/messages/children and replacing or clearing the wrapped logger. These are behavioral reference tests; no additional cross-language logging runner is claimed.
