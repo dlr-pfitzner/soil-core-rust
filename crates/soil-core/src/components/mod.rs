@@ -1,3 +1,4 @@
+mod convertible;
 mod error;
 mod node;
 mod observable;
@@ -8,6 +9,10 @@ pub(crate) mod roles;
 mod storage;
 mod typed_node;
 
+pub use convertible::{
+    AsyncProviderConvertibleExt, AsyncReceiverConvertibleExt, ProviderConvertibleExt,
+    ReceiverConvertibleExt,
+};
 pub use error::ComponentError;
 pub use node::{ProviderNode, ReceiverNode, StorageNode};
 pub use observable::{
@@ -30,6 +35,8 @@ mod composition;
 mod composition_tests;
 #[cfg(test)]
 mod convenience_tests;
+#[cfg(test)]
+mod convertible_tests;
 #[cfg(test)]
 mod typed_node_tests;
 

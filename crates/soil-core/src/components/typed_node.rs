@@ -8,7 +8,7 @@ use bytes::Bytes;
 use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
 use crate::components::{ProviderNode, ReceiverNode, StorageNode};
 use crate::storage::Query;
-use crate::{Path, SampleTree, Timestamp, Value};
+use crate::{Path, SampleTree, Timestamp, Value, ValueConvertible};
 
 pub trait NodeValue: Clone + Send + Sync + 'static {
     type Owned: Clone + Debug + PartialEq + Send + Sync + 'static;
@@ -28,10 +28,7 @@ impl NodeValue for IntegerValue {
     }
 
     fn from_value(value: &Value) -> Option<Self::Owned> {
-        match value {
-            Value::Integer(value) => Some(*value),
-            _ => None,
-        }
+        <i64 as ValueConvertible>::from_value(value)
     }
 }
 
@@ -46,10 +43,7 @@ impl NodeValue for DoubleValue {
     }
 
     fn from_value(value: &Value) -> Option<Self::Owned> {
-        match value {
-            Value::Double(value) => Some(*value),
-            _ => None,
-        }
+        <f64 as ValueConvertible>::from_value(value)
     }
 }
 

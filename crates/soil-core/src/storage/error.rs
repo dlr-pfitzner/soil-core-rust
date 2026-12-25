@@ -1,7 +1,11 @@
 use thiserror::Error;
 
+use crate::data::ConversionError;
+
 #[derive(Debug, Error)]
 pub enum StorageError {
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
     #[error("storage lock is poisoned")]
     Poisoned,
     #[error("storage I/O failed: {0}")]
