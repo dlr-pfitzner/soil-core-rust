@@ -1,7 +1,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-use crate::data::{Path, Timestamp, Value, normalize_name};
+use crate::data::{
+    ConversionError, Path, SampleTreeConvertible, Timestamp, Value, ValueConvertible,
+    normalize_name,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
@@ -15,6 +18,17 @@ impl Sample {
             value: value.into(),
             timestamp,
         }
+    }
+
+    pub fn try_new<T: ValueConvertible>(
+        value: T,
+        timestamp: Option<Timestamp>,
+    ) -> Result<Self, ConversionError> {
+        Ok(Self::new(value.to_value()?, timestamp))
+    }
+
+    pub fn value_as<T: ValueConvertible>(&self) -> Option<T> {
+        T::from_value(&self.value)
     }
 }
 
@@ -44,6 +58,70 @@ impl SampleTree {
 
     pub fn of_value(value: impl Into<Value>, timestamp: Option<Timestamp>) -> Self {
         Self::new(vec![Sample::new(value, timestamp)], BTreeMap::new())
+    }
+
+    pub fn try_of_value<T: ValueConvertible>(
+        value: T,
+        timestamp: Option<Timestamp>,
+    ) -> Result<Self, ConversionError> {
+        Ok(Self::new(
+            vec![Sample::try_new(value, timestamp)?],
+            BTreeMap::new(),
+        ))
+    }
+
+    pub fn newest_sample(&self) -> Option<&Sample> {
+        let mut newest = None;
+        for sample in &self.samples {
+            if newest.is_none_or(|current: &Sample| {
+                compare_timestamps(current.timestamp, sample.timestamp) == Ordering::Less
+            }) {
+                newest = Some(sample);
+            }
+        }
+        newest
+    }
+
+    pub fn newest_value(&self) -> Option<&Value> {
+        self.newest_sample().map(|sample| &sample.value)
+    }
+
+    pub fn newest_value_as<T: ValueConvertible>(&self) -> Option<T> {
+        self.newest_sample().and_then(Sample::value_as)
+    }
+
+    pub fn with_timestamp(&self, timestamp: Timestamp) -> Self {
+        let samples = self
+            .samples
+            .iter()
+            .map(|sample| Sample {
+                value: sample.value.clone(),
+                timestamp: Some(sample.timestamp.unwrap_or(timestamp)),
+            })
+            .collect();
+        let children = self
+            .children
+            .iter()
+            .map(|(name, child)| (name.clone(), child.with_timestamp(timestamp)))
+            .collect();
+        Self::new(samples, children)
+    }
+
+    pub fn merge_convertible<T: SampleTreeConvertible>(
+        &mut self,
+        other: &T,
+    ) -> Result<(), ConversionError> {
+        self.merge(&other.to_tree()?);
+        Ok(())
+    }
+
+    pub fn merge_convertible_at_path<T: SampleTreeConvertible>(
+        &mut self,
+        other: &T,
+        path: &Path,
+    ) -> Result<(), ConversionError> {
+        self.merge_at_path(&other.to_tree()?, path);
+        Ok(())
     }
 
     pub fn insert_sample(&mut self, sample: Sample) {

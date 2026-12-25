@@ -1,10 +1,13 @@
 use thiserror::Error;
 
+use crate::data::ConversionError;
 use crate::storage::StorageError;
 use crate::transport::TransportError;
 
 #[derive(Debug, Error)]
 pub enum ComponentError {
+    #[error(transparent)]
+    Conversion(#[from] ConversionError),
     #[error(transparent)]
     Transport(#[from] TransportError),
     #[error(transparent)]

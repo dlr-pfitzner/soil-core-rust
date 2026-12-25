@@ -9,7 +9,10 @@ pub mod storage;
 pub mod subscriptions;
 pub mod transport;
 
-pub use data::{Path, Sample, SampleTree, Timestamp, Value, ValueType};
+pub use data::{
+    ConversionError, Path, Sample, SampleTree, SampleTreeConvertible, Timestamp, Value,
+    ValueConvertible, ValueType,
+};
 pub use messaging::{Message, MessageType};
 
 pub mod component {
@@ -17,12 +20,13 @@ pub mod component {
         HostedObservableStorage, HostedStorage, RemoteObservableStorage, RemoteStorage, StoragePeer,
     };
     pub use crate::components::{
-        AsyncDistributor, AsyncObservable, AsyncProvider, AsyncReceiver, AsyncRequester,
-        AsyncStorage, AsyncSubscriber, ComponentError, ComponentRoles, CompositeComponent,
-        DataProviderNode, DataReceiverNode, DataStorageNode, DataValue, DoubleProviderNode,
-        DoubleReceiverNode, DoubleStorageNode, DoubleValue, IntProviderNode, IntReceiverNode,
-        IntStorageNode, IntegerValue, NodeValue, ObservableStorage, PathProviderNode,
-        PathReceiverNode, PathStorageNode, PathValue, Provider, ProviderNode, Receiver,
+        AsyncDistributor, AsyncObservable, AsyncProvider, AsyncProviderConvertibleExt,
+        AsyncReceiver, AsyncReceiverConvertibleExt, AsyncRequester, AsyncStorage, AsyncSubscriber,
+        ComponentError, ComponentRoles, CompositeComponent, DataProviderNode, DataReceiverNode,
+        DataStorageNode, DataValue, DoubleProviderNode, DoubleReceiverNode, DoubleStorageNode,
+        DoubleValue, IntProviderNode, IntReceiverNode, IntStorageNode, IntegerValue, NodeValue,
+        ObservableStorage, PathProviderNode, PathReceiverNode, PathStorageNode, PathValue,
+        Provider, ProviderConvertibleExt, ProviderNode, Receiver, ReceiverConvertibleExt,
         ReceiverNode, Storage, StorageNode, StringProviderNode, StringReceiverNode,
         StringStorageNode, StringValue, SubscriberHandle, SubscriptionUpdate, TypedProviderNode,
         TypedReceiverNode, TypedStorageNode,
