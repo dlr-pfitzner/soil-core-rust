@@ -4,9 +4,13 @@ mod handshake;
 #[cfg(test)]
 mod tests;
 
+use std::future::Future;
+use std::time::Duration;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
 
 use crate::Message;
 use crate::encoding::{BinaryEncoding, MessageEncoding};
@@ -16,6 +20,20 @@ use crate::messaging::{
 use crate::transport::TransportError;
 use frame::{FrameReader, FrameWriter};
 use handshake::{client_handshake, normalize_path, server_handshake};
+
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn run_handshake<T, F>(future: F, duration: Duration) -> Result<T, TransportError>
+where
+    F: Future<Output = Result<T, TransportError>>,
+{
+    match timeout(duration, future).await {
+        Ok(result) => result,
+        Err(_) => Err(TransportError::Connect(
+            "WebSocket handshake timed out".to_owned(),
+        )),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct WebSocketConfig {
@@ -32,9 +50,19 @@ impl Default for WebSocketConfig {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct WebSocketClient {
     config: WebSocketConfig,
+    handshake_timeout: Duration,
+}
+
+impl Default for WebSocketClient {
+    fn default() -> Self {
+        Self {
+            config: WebSocketConfig::default(),
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+        }
+    }
 }
 
 impl WebSocketClient {
@@ -43,13 +71,25 @@ impl WebSocketClient {
     }
 
     pub fn with_config(config: WebSocketConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
+        }
+    }
+
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = timeout;
+        self
     }
 
     pub async fn connect(&self, address: &str) -> Result<WebSocketConnection, TransportError> {
         let mut stream = TcpStream::connect(address).await?;
         let path = normalize_path(self.config.path.as_deref());
-        client_handshake(&mut stream, address, &path).await?;
+        run_handshake(
+            client_handshake(&mut stream, address, &path),
+            self.handshake_timeout,
+        )
+        .await?;
         Ok(WebSocketConnection::new(
             stream,
             true,
@@ -62,6 +102,7 @@ impl WebSocketClient {
 pub struct WebSocketServer {
     listener: Option<TcpListener>,
     config: WebSocketConfig,
+    handshake_timeout: Duration,
 }
 
 impl WebSocketServer {
@@ -76,7 +117,13 @@ impl WebSocketServer {
         Ok(Self {
             listener: Some(TcpListener::bind(address).await?),
             config,
+            handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
         })
+    }
+
+    pub fn with_handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = timeout;
+        self
     }
 
     pub fn local_addr(&self) -> Result<std::net::SocketAddr, TransportError> {
@@ -98,7 +145,8 @@ impl WebSocketServer {
     pub async fn accept(&self) -> Result<WebSocketConnection, TransportError> {
         let listener = self.listener.as_ref().ok_or(TransportError::Closed)?;
         let (mut stream, _) = listener.accept().await?;
-        let actual_path = server_handshake(&mut stream).await?;
+        let actual_path =
+            run_handshake(server_handshake(&mut stream), self.handshake_timeout).await?;
         let connection =
             WebSocketConnection::new(stream, false, true, self.config.max_message_size);
         if let Some(expected) = self

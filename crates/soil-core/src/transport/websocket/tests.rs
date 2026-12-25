@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
 use super::frame::{CLOSE, CONTINUATION, PING, TEXT};
@@ -15,6 +17,7 @@ use crate::adapters::{HostedStorage, RemoteStorage};
 use crate::encoding::{BinaryEncoding, MessageEncoding};
 use crate::messaging::SplittableMessageConnection;
 use crate::storage::{MemoryStorage, Query};
+use crate::transport::TransportError;
 use crate::{Message, Path, Sample, SampleTree, Timestamp, Value};
 
 const WAIT: Duration = Duration::from_secs(2);
@@ -77,6 +80,45 @@ fn handshake_vectors_and_paths_match_the_standard() {
     assert_eq!(normalize_path(None), "/");
     assert_eq!(normalize_path(Some("")), "/");
     assert_eq!(normalize_path(Some("//some/path//")), "/some/path");
+}
+
+#[tokio::test]
+async fn server_handshake_timeout_rejects_incomplete_headers() {
+    let server = WebSocketServer::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .with_handshake_timeout(Duration::from_millis(25));
+    let address = server.local_addr().unwrap();
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+    let result = timeout(WAIT, server.accept())
+        .await
+        .expect("server handshake did not time out");
+    assert!(matches!(
+        result,
+        Err(TransportError::Connect(message)) if message == "WebSocket handshake timed out"
+    ));
+}
+
+#[tokio::test]
+async fn client_handshake_timeout_rejects_missing_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        let _ = release_rx.await;
+    });
+    let client = WebSocketClient::new().with_handshake_timeout(Duration::from_millis(25));
+    let result = timeout(WAIT, client.connect(&address.to_string()))
+        .await
+        .expect("client handshake did not time out");
+    release_tx.send(()).unwrap();
+    server.await.unwrap();
+    assert!(matches!(
+        result,
+        Err(TransportError::Connect(message)) if message == "WebSocket handshake timed out"
+    ));
 }
 
 #[tokio::test]
