@@ -38,6 +38,23 @@ cargo bench -p soil-core --bench network
 
 The scaling target's 10,000-device cases intentionally take several minutes and create and remove 10,000 device directories per iteration. Run a single size while iterating, for example with the Criterion filter `1000_devices`.
 
+## Normalized-name fast path
+
+Environment: Rust 1.100.1, Linux 6.18.62 x86_64, Intel Xeon Platinum 8581C at 2.30 GHz, Criterion 0.5.1 and the optimized bench profile. Two alternating baseline and optimized runs used 30 measured samples, two seconds of warmup and four seconds of measurement per workload:
+
+```bash
+cargo bench -p soil-core --bench codec -- --sample-size 30 --warm-up-time 2 --measurement-time 4
+```
+
+Name normalization now returns an already NFC-normalized string without running the normalization iterator again. Decomposed names still use the same NFC normalization as before. Central Criterion estimates were:
+
+| Workload | `main` run 1 / run 2 | Optimized run 1 / run 2 | Reduction |
+| --- | ---: | ---: | ---: |
+| Decode one small message | 672.64 / 678.89 ns | 203.41 / 206.71 ns | 69.6–69.8% |
+| Decode 1,000 nested samples | 870.54 / 831.71 µs | 484.57 / 477.53 µs | 42.6–44.3% |
+
+The corresponding encode workloads remained within their run-to-run noise. These are preliminary single-environment measurements, not a universal performance guarantee.
+
 ## Local storage sanity check
 
 Environment: Rust 1.100.1, Linux 6.18.62 x86_64, Intel Xeon Platinum 8581C at 2.30 GHz, Criterion 0.5.1, optimized bench profile. These are short local quick runs, not statistically robust or cross-language results.
