@@ -47,6 +47,31 @@ impl Lifecycle {
     }
 
     pub(crate) async fn notified(&self) {
-        self.notify.notified().await;
+        if !self.is_open() {
+            return;
+        }
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !self.is_open() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::Lifecycle;
+
+    #[tokio::test]
+    async fn close_before_wait_is_not_missed() {
+        let lifecycle = Lifecycle::default();
+        lifecycle.close();
+        tokio::time::timeout(Duration::from_secs(1), lifecycle.notified())
+            .await
+            .unwrap();
     }
 }

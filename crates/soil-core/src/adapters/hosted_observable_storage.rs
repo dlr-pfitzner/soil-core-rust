@@ -1,19 +1,23 @@
 use std::sync::Arc;
 
-use tokio::sync::mpsc;
+use tokio::sync::{Mutex, mpsc};
 
+use super::lifecycle::Lifecycle;
 use crate::adapters::query::query_from_message;
 use crate::components::{
     ComponentError, DEFAULT_SUBSCRIPTION_QUEUE_SIZE, ObservableStorage, SubscriberHandle,
     SubscriptionUpdate,
 };
-use crate::messaging::{MessageSender, SplittableMessageConnection};
+use crate::messaging::{MessageReceiver, MessageSender, SplittableMessageConnection};
 use crate::{Message, MessageType};
 
+#[derive(Clone)]
 pub struct HostedObservableStorage {
     observable: Arc<ObservableStorage>,
-    connection: Box<dyn SplittableMessageConnection>,
+    sender: Arc<Mutex<Box<dyn MessageSender>>>,
+    incoming: Arc<Mutex<Box<dyn MessageReceiver>>>,
     queue_size: usize,
+    lifecycle: Arc<Lifecycle>,
 }
 
 impl HostedObservableStorage {
@@ -30,25 +34,60 @@ impl HostedObservableStorage {
         queue_size: usize,
     ) -> Self {
         assert!(queue_size > 0, "queue_size must be greater than zero");
+        let (sender, incoming) = connection.split();
         Self {
             observable,
-            connection,
+            sender: Arc::new(Mutex::new(sender)),
+            incoming: Arc::new(Mutex::new(incoming)),
             queue_size,
+            lifecycle: Arc::new(Lifecycle::default()),
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.lifecycle.is_open()
+    }
+
+    pub fn on_close<F>(&self, callback: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.lifecycle.on_close(Some(Arc::new(callback)));
+    }
+
+    pub fn clear_on_close(&self) {
+        self.lifecycle.on_close(None);
+    }
+
+    pub async fn close(&self) -> Result<(), ComponentError> {
+        self.lifecycle.close();
+        let (sender, incoming) =
+            tokio::join!(async { self.sender.lock().await.close().await }, async {
+                self.incoming.lock().await.close().await
+            });
+        sender?;
+        incoming?;
+        Ok(())
+    }
+
     pub async fn run(self) -> Result<(), ComponentError> {
-        let (sender, mut incoming) = self.connection.split();
         let (subscriber, updates) = self.observable.subscribe(self.queue_size);
         let (response_sender, response_receiver) = mpsc::channel(self.queue_size);
-        let mut writer = tokio::spawn(write_messages(sender, response_receiver, updates));
+        let mut writer = tokio::spawn(write_messages(
+            self.sender.clone(),
+            self.lifecycle.clone(),
+            response_receiver,
+            updates,
+        ));
         let mut writer_done = false;
         let result = loop {
             tokio::select! {
-                _ = subscriber.closed() => {
-                    break Err(ComponentError::Closed);
-                }
-                received = incoming.receive() => {
+                _ = self.lifecycle.notified() => break Ok(()),
+                _ = subscriber.closed() => break Err(ComponentError::Closed),
+                received = async {
+                    let mut incoming = self.incoming.lock().await;
+                    incoming.receive().await
+                } => {
                     match received {
                         Ok(Some(message)) => {
                             if let Err(error) = handle_message(
@@ -57,19 +96,32 @@ impl HostedObservableStorage {
                                 &response_sender,
                                 message,
                             ).await {
+                                self.lifecycle.close();
                                 break Err(error);
                             }
                         }
-                        Ok(None) => break Ok(()),
-                        Err(error) => break Err(error.into()),
+                        Ok(None) => {
+                            self.lifecycle.close();
+                            break Ok(());
+                        }
+                        Err(error) => {
+                            self.lifecycle.close();
+                            break Err(error.into());
+                        }
                     }
                 }
                 joined = &mut writer => {
                     writer_done = true;
-                    break match joined {
-                        Ok(Ok(())) => Err(ComponentError::Closed),
-                        Ok(Err(error)) => Err(error),
-                        Err(error) => Err(ComponentError::Remote(error.to_string())),
+                    let was_open = self.lifecycle.is_open();
+                    self.lifecycle.close();
+                    break if !was_open {
+                        Ok(())
+                    } else {
+                        match joined {
+                            Ok(Ok(())) => Err(ComponentError::Closed),
+                            Ok(Err(error)) => Err(error),
+                            Err(error) => Err(ComponentError::Remote(error.to_string())),
+                        }
                     };
                 }
             }
@@ -82,13 +134,14 @@ impl HostedObservableStorage {
             }
             let cleanup = writer.await;
             if result.is_ok() {
-                return match cleanup {
-                    Ok(Ok(())) => Ok(()),
-                    Ok(Err(error)) => Err(error),
-                    Err(error) => Err(ComponentError::Remote(error.to_string())),
-                };
+                match cleanup {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => return Err(error),
+                    Err(error) => return Err(ComponentError::Remote(error.to_string())),
+                }
             }
         }
+        self.sender.lock().await.close().await?;
         result
     }
 }
@@ -129,7 +182,8 @@ async fn handle_message(
 }
 
 async fn write_messages(
-    mut sender: Box<dyn MessageSender>,
+    sender: Arc<Mutex<Box<dyn MessageSender>>>,
+    lifecycle: Arc<Lifecycle>,
     mut responses: mpsc::Receiver<Message>,
     mut updates: mpsc::Receiver<SubscriptionUpdate>,
 ) -> Result<(), ComponentError> {
@@ -137,16 +191,28 @@ async fn write_messages(
     let mut updates_open = true;
     while responses_open || updates_open {
         tokio::select! {
+            _ = lifecycle.notified() => return Ok(()),
             message = responses.recv(), if responses_open => {
                 match message {
-                    Some(message) => sender.send_response(&message).await?,
+                    Some(message) => {
+                        let mut sender = sender.lock().await;
+                        tokio::select! {
+                            _ = lifecycle.notified() => return Ok(()),
+                            result = sender.send_response(&message) => result?,
+                        }
+                    }
                     None => responses_open = false,
                 }
             }
             update = updates.recv(), if updates_open => {
                 match update {
                     Some(update) => {
-                        sender.send(&Message::data(update.path, update.tree)).await?;
+                        let message = Message::data(update.path, update.tree);
+                        let mut sender = sender.lock().await;
+                        tokio::select! {
+                            _ = lifecycle.notified() => return Ok(()),
+                            result = sender.send(&message) => result?,
+                        }
                     }
                     None => updates_open = false,
                 }

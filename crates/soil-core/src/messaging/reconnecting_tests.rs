@@ -429,6 +429,11 @@ async fn stop_interrupts_pending_receive() {
         .unwrap()
         .unwrap();
     assert!(matches!(result, Err(TransportError::Closed)));
+    assert!(!connection.is_open());
+    assert!(matches!(
+        connection.send(message(3)).await,
+        Err(TransportError::Closed)
+    ));
 }
 
 #[tokio::test]

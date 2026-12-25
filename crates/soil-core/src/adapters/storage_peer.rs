@@ -102,6 +102,10 @@ impl StoragePeer {
         self.remote.clone()
     }
 
+    pub fn is_open(&self) -> bool {
+        !self.closed.load(Ordering::Acquire) && self.remote.is_open()
+    }
+
     pub async fn run(self) -> Result<(), ComponentError> {
         self.wait_for_router(false).await
     }
@@ -110,10 +114,15 @@ impl StoragePeer {
         self.wait_for_router(true).await
     }
 
+    pub async fn close(&self) -> Result<(), ComponentError> {
+        self.shutdown().await
+    }
+
     async fn wait_for_router(&self, stop: bool) -> Result<(), ComponentError> {
         if stop {
             self.closed.store(true, Ordering::Release);
             self.notify.notify_one();
+            self.remote.close().await?;
         }
         let handle = self.router.lock().expect("router lock poisoned").take();
         if let Some(handle) = handle {
@@ -330,6 +339,11 @@ impl Router {
                             });
                         }
                         Ok(None) => return Ok(()),
+                        Err(TransportError::Reconnect { .. })
+                            if self.transport.is_reconnecting() =>
+                        {
+                            continue;
+                        }
                         Err(error) => return Err(error.into()),
                     }
                 }

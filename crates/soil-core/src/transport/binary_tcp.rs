@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -19,12 +21,14 @@ pub struct BinaryTcpConnection {
     framing: SyncByteLengthFraming,
     encoding: BinaryEncoding,
     pending_frames: VecDeque<Bytes>,
+    open: Arc<AtomicBool>,
 }
 
 struct BinaryTcpSender {
     stream: OwnedWriteHalf,
     framing: SyncByteLengthFraming,
     encoding: BinaryEncoding,
+    open: Arc<AtomicBool>,
 }
 
 struct BinaryTcpReceiver {
@@ -32,6 +36,7 @@ struct BinaryTcpReceiver {
     framing: SyncByteLengthFraming,
     encoding: BinaryEncoding,
     pending_frames: VecDeque<Bytes>,
+    open: Arc<AtomicBool>,
 }
 
 impl BinaryTcpConnection {
@@ -67,25 +72,57 @@ impl BinaryTcpConnection {
             framing,
             encoding,
             pending_frames: VecDeque::new(),
+            open: Arc::new(AtomicBool::new(true)),
         })
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
     pub async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
-        send_message(&mut self.stream, &self.framing, &self.encoding, message).await
+        if !self.is_open() {
+            return Err(TransportError::Closed);
+        }
+        let result = send_message(&mut self.stream, &self.framing, &self.encoding, message).await;
+        if result.is_err() {
+            self.open.store(false, Ordering::Release);
+        }
+        result
     }
 
     pub async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
-        send_response(&mut self.stream, &self.framing, &self.encoding, message).await
+        if !self.is_open() {
+            return Err(TransportError::Closed);
+        }
+        let result = send_response(&mut self.stream, &self.framing, &self.encoding, message).await;
+        if result.is_err() {
+            self.open.store(false, Ordering::Release);
+        }
+        result
     }
 
     pub async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
-        receive_message(
+        if !self.is_open() {
+            return Ok(None);
+        }
+        let result = receive_message(
             &mut self.stream,
             &mut self.framing,
             &self.encoding,
             &mut self.pending_frames,
         )
-        .await
+        .await;
+        if !matches!(result, Ok(Some(_))) {
+            self.open.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    pub async fn close(&mut self) -> Result<(), TransportError> {
+        self.open.store(false, Ordering::Release);
+        self.stream.shutdown().await?;
+        Ok(())
     }
 
     pub fn into_inner(self) -> TcpStream {
@@ -107,9 +144,12 @@ impl MessageConnection for BinaryTcpConnection {
         BinaryTcpConnection::send_response(self, message).await
     }
 
+    fn is_open(&self) -> bool {
+        BinaryTcpConnection::is_open(self)
+    }
+
     async fn close(&mut self) -> Result<(), TransportError> {
-        self.stream.shutdown().await?;
-        Ok(())
+        BinaryTcpConnection::close(self).await
     }
 }
 
@@ -120,6 +160,7 @@ impl SplittableMessageConnection for BinaryTcpConnection {
             framing,
             encoding,
             pending_frames,
+            open,
         } = *self;
         let (reader, writer) = stream.into_split();
         (
@@ -127,12 +168,14 @@ impl SplittableMessageConnection for BinaryTcpConnection {
                 stream: writer,
                 framing: framing.clone(),
                 encoding: encoding.clone(),
+                open: open.clone(),
             }),
             Box::new(BinaryTcpReceiver {
                 stream: reader,
                 framing,
                 encoding,
                 pending_frames,
+                open,
             }),
         )
     }
@@ -141,14 +184,33 @@ impl SplittableMessageConnection for BinaryTcpConnection {
 #[async_trait]
 impl MessageSender for BinaryTcpSender {
     async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
-        send_message(&mut self.stream, &self.framing, &self.encoding, message).await
+        if !self.is_open() {
+            return Err(TransportError::Closed);
+        }
+        let result = send_message(&mut self.stream, &self.framing, &self.encoding, message).await;
+        if result.is_err() {
+            self.open.store(false, Ordering::Release);
+        }
+        result
     }
 
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
-        send_response(&mut self.stream, &self.framing, &self.encoding, message).await
+        if !self.is_open() {
+            return Err(TransportError::Closed);
+        }
+        let result = send_response(&mut self.stream, &self.framing, &self.encoding, message).await;
+        if result.is_err() {
+            self.open.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
     }
 
     async fn close(&mut self) -> Result<(), TransportError> {
+        self.open.store(false, Ordering::Release);
         self.stream.shutdown().await?;
         Ok(())
     }
@@ -157,13 +219,29 @@ impl MessageSender for BinaryTcpSender {
 #[async_trait]
 impl MessageReceiver for BinaryTcpReceiver {
     async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
-        receive_message(
+        if !self.is_open() {
+            return Ok(None);
+        }
+        let result = receive_message(
             &mut self.stream,
             &mut self.framing,
             &self.encoding,
             &mut self.pending_frames,
         )
-        .await
+        .await;
+        if !matches!(result, Ok(Some(_))) {
+            self.open.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.open.store(false, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -252,6 +330,7 @@ mod tests {
 
     use super::BinaryTcpConnection;
     use crate::messaging::SplittableMessageConnection;
+    use crate::transport::TransportError;
     use crate::{Message, Path, Sample, SampleTree, Timestamp, Value};
 
     #[tokio::test]
@@ -331,5 +410,36 @@ mod tests {
             assert_eq!(receiver.receive().await.unwrap(), Some(message.clone()));
         }
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_updates_connection_and_split_handle_state() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let client = client.unwrap();
+        let (_server, _) = server.unwrap();
+        let mut connection = BinaryTcpConnection::new(client);
+        assert!(connection.is_open());
+        connection.close().await.unwrap();
+        assert!(!connection.is_open());
+        assert_eq!(connection.receive().await.unwrap(), None);
+        assert!(matches!(
+            connection.send(&message()).await,
+            Err(TransportError::Closed)
+        ));
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, server) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let client = client.unwrap();
+        let (_server, _) = server.unwrap();
+        let (mut sender, mut receiver) = Box::new(BinaryTcpConnection::new(client)).split();
+        assert!(sender.is_open());
+        assert!(receiver.is_open());
+        sender.close().await.unwrap();
+        assert!(!sender.is_open());
+        assert!(!receiver.is_open());
+        assert_eq!(receiver.receive().await.unwrap(), None);
     }
 }

@@ -13,6 +13,8 @@ mod storage_peer;
 mod storage_peer_tests;
 
 #[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
 mod new_adapter_tests;
 #[cfg(test)]
 mod observable_tests;

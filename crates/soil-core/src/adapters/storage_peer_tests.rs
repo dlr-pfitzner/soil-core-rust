@@ -100,6 +100,10 @@ async fn shutdown(client: &StoragePeer, server: &StoragePeer) {
     let (client_result, server_result) = tokio::join!(client.shutdown(), server.shutdown());
     client_result.unwrap();
     server_result.unwrap();
+    assert!(!client.is_open());
+    assert!(!server.is_open());
+    assert!(!client.remote().is_open());
+    assert!(!server.remote().is_open());
 }
 
 #[tokio::test]

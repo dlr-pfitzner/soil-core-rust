@@ -8,6 +8,7 @@ use crate::components::roles::distribute_filtered;
 use crate::components::{AsyncDistributor, AsyncObservable, AsyncReceiver, ComponentError};
 use crate::messaging::{MessageReceiver, MessageSender, SplittableMessageConnection};
 use crate::subscriptions::{SubscriptionTree, contained_tree};
+use crate::transport::TransportError;
 use crate::{Message, MessageType, Path, SampleTree};
 
 #[derive(Clone)]
@@ -143,6 +144,7 @@ impl RemoteObservable {
                     self.lifecycle.close();
                     return;
                 }
+                Err(TransportError::Reconnect { .. }) if incoming.is_reconnecting() => continue,
                 Err(_) => {
                     self.lifecycle.close();
                     return;

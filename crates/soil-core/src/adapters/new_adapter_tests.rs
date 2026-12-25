@@ -1,5 +1,5 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,8 +10,11 @@ use crate::adapters::{HostedObservable, RemoteDataConnection, RemoteObservable, 
 use crate::components::{
     AsyncObservable, AsyncReceiver, ComponentError, ObservableStorage, SubscriptionUpdate,
 };
+use crate::messaging::{
+    MessageConnection, MessageReceiver, MessageSender, SplittableMessageConnection,
+};
 use crate::storage::{MemoryStorage, Query};
-use crate::transport::BinaryTcpConnection;
+use crate::transport::{BinaryTcpConnection, TransportError};
 use crate::{Message, Path, SampleTree, Timestamp, Value};
 
 struct Collector {
@@ -247,4 +250,189 @@ async fn sequential_close_interrupts_pending_reads() {
 #[tokio::test]
 async fn pipelined_close_interrupts_pending_reads() {
     close_interrupts_pending_read(true).await;
+}
+
+type ScriptedResult = Result<Option<Message>, TransportError>;
+type ScriptedReceiverHandle = mpsc::Receiver<ScriptedResult>;
+type ScriptedSenderHandle = mpsc::Sender<ScriptedResult>;
+
+struct ScriptedConnection {
+    sent: Arc<StdMutex<Vec<Message>>>,
+    incoming: Option<ScriptedReceiverHandle>,
+    open: Arc<AtomicBool>,
+}
+
+struct ScriptedSender {
+    sent: Arc<StdMutex<Vec<Message>>>,
+    open: Arc<AtomicBool>,
+}
+
+struct ScriptedReceiver {
+    incoming: ScriptedReceiverHandle,
+    open: Arc<AtomicBool>,
+}
+
+fn scripted_connection() -> (ScriptedConnection, ScriptedSenderHandle, Arc<AtomicBool>) {
+    let (sender, receiver) = mpsc::channel(8);
+    let open = Arc::new(AtomicBool::new(true));
+    (
+        ScriptedConnection {
+            sent: Arc::new(StdMutex::new(Vec::new())),
+            incoming: Some(receiver),
+            open: open.clone(),
+        },
+        sender,
+        open,
+    )
+}
+
+#[async_trait]
+impl MessageConnection for ScriptedConnection {
+    async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
+        if !self.is_open() {
+            return Err(TransportError::Closed);
+        }
+        self.sent.lock().unwrap().push(message.clone());
+        Ok(())
+    }
+
+    async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
+        match self
+            .incoming
+            .as_mut()
+            .expect("scripted receiver missing")
+            .recv()
+            .await
+        {
+            Some(result) => result,
+            None => Ok(None),
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.open.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl SplittableMessageConnection for ScriptedConnection {
+    fn split(mut self: Box<Self>) -> (Box<dyn MessageSender>, Box<dyn MessageReceiver>) {
+        (
+            Box::new(ScriptedSender {
+                sent: self.sent.clone(),
+                open: self.open.clone(),
+            }),
+            Box::new(ScriptedReceiver {
+                incoming: self.incoming.take().expect("scripted receiver missing"),
+                open: self.open,
+            }),
+        )
+    }
+}
+
+#[async_trait]
+impl MessageSender for ScriptedSender {
+    async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
+        if !self.is_open() {
+            return Err(TransportError::Closed);
+        }
+        self.sent.lock().unwrap().push(message.clone());
+        Ok(())
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.open.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MessageReceiver for ScriptedReceiver {
+    async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
+        match self.incoming.recv().await {
+            Some(result) => result,
+            None => Ok(None),
+        }
+    }
+
+    fn is_reconnecting(&self) -> bool {
+        self.is_open()
+    }
+
+    fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.open.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn remote_observable_continues_after_reconnect_errors() {
+    let (connection, incoming, open) = scripted_connection();
+    let remote = RemoteObservable::new(Box::new(connection));
+    let (collector, mut updates) = collector();
+    remote.set_receiver(Some(collector));
+    remote.include(Path::from(["a"]), None).await.unwrap();
+    incoming
+        .send(Err(TransportError::Reconnect {
+            generation: 1,
+            reason: "test reconnect".to_owned(),
+        }))
+        .await
+        .unwrap();
+    incoming
+        .send(Ok(Some(Message::data(
+            Path::from(["a", "b"]),
+            value_tree(7),
+        ))))
+        .await
+        .unwrap();
+    let update = tokio::time::timeout(Duration::from_secs(1), updates.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(update.path, Path::from(["a", "b"]));
+    assert_eq!(update.tree.samples[0].value, Value::Integer(7));
+    assert!(remote.is_open());
+    assert!(open.load(Ordering::Acquire));
+    remote.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn remote_data_connection_continues_after_reconnect_errors() {
+    let (connection, incoming, open) = scripted_connection();
+    let remote = RemoteDataConnection::new(Box::new(connection), Duration::from_secs(1));
+    let (collector, mut updates) = collector();
+    remote.set_receiver(Some(collector));
+    incoming
+        .send(Err(TransportError::Reconnect {
+            generation: 1,
+            reason: "test reconnect".to_owned(),
+        }))
+        .await
+        .unwrap();
+    incoming
+        .send(Ok(Some(Message::data(Path::from(["a"]), value_tree(8)))))
+        .await
+        .unwrap();
+    let update = tokio::time::timeout(Duration::from_secs(1), updates.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(update.path, Path::from(["a"]));
+    assert_eq!(update.tree.samples[0].value, Value::Integer(8));
+    assert!(remote.is_open());
+    assert!(open.load(Ordering::Acquire));
+    remote.close().await.unwrap();
 }

@@ -10,6 +10,7 @@ use super::lifecycle::Lifecycle;
 use crate::components::{AsyncDistributor, AsyncReceiver, ComponentError};
 use crate::messaging::{MessageReceiver, MessageSender, SplittableMessageConnection};
 use crate::subscriptions::contained_tree;
+use crate::transport::TransportError;
 use crate::{Message, MessageType, Path, SampleTree};
 
 type SharedReceiver = Arc<StdMutex<Option<Arc<dyn AsyncReceiver>>>>;
@@ -162,6 +163,10 @@ impl RemoteDataConnection {
                     self.lifecycle.close();
                     self.clear_batches().await;
                     return;
+                }
+                Err(TransportError::Reconnect { .. }) if incoming.is_reconnecting() => {
+                    self.clear_batches().await;
+                    continue;
                 }
                 Err(_) => {
                     self.lifecycle.close();

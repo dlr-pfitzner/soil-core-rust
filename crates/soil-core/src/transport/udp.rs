@@ -427,6 +427,15 @@ where
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
         UdpMessageConnection::send_response(self, message).await
     }
+
+    fn is_open(&self) -> bool {
+        self.connection.is_open()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.connection.close();
+        Ok(())
+    }
 }
 
 impl<E> SplittableMessageConnection for UdpMessageConnection<E>
@@ -463,6 +472,15 @@ where
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
         send_response(&self.connection, &self.encoding, message).await
     }
+
+    fn is_open(&self) -> bool {
+        self.connection.is_open()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.connection.close();
+        Ok(())
+    }
 }
 
 struct UdpMessageReceiver<E> {
@@ -477,6 +495,15 @@ where
 {
     async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
         receive_message(&self.connection, &self.encoding).await
+    }
+
+    fn is_open(&self) -> bool {
+        self.connection.is_open()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.connection.close();
+        Ok(())
     }
 }
 
