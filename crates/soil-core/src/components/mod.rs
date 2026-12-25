@@ -7,6 +7,7 @@ mod provider;
 mod receiver;
 pub(crate) mod roles;
 mod storage;
+mod tree_node;
 mod typed_node;
 
 pub use convertible::{
@@ -22,6 +23,7 @@ pub use provider::{AsyncProvider, Provider};
 pub use receiver::{AsyncReceiver, Receiver};
 pub use roles::{AsyncDistributor, AsyncObservable, AsyncRequester, AsyncSubscriber};
 pub use storage::{AsyncStorage, Storage};
+pub use tree_node::TreeStorageNode;
 pub use typed_node::{
     DataProviderNode, DataReceiverNode, DataStorageNode, DataValue, DoubleProviderNode,
     DoubleReceiverNode, DoubleStorageNode, DoubleValue, IntProviderNode, IntReceiverNode,
@@ -37,6 +39,8 @@ mod composition_tests;
 mod convenience_tests;
 #[cfg(test)]
 mod convertible_tests;
+#[cfg(test)]
+mod tree_node_tests;
 #[cfg(test)]
 mod typed_node_tests;
 

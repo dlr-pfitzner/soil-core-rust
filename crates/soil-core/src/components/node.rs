@@ -3,10 +3,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::components::path::join;
+use crate::components::tree_node::TreeStorageNode;
 use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
 use crate::logging::{HierarchicalLogger, LogLevel, SimpleLogger};
 use crate::storage::Query;
-use crate::{Path, Sample, SampleTree, Timestamp, Value};
+use crate::{Path, Sample, SampleTree, SampleTreeConvertible, Timestamp, Value};
 
 #[derive(Clone)]
 pub struct ReceiverNode {
@@ -172,6 +173,14 @@ impl StorageNode {
         let mut path = self.path.clone();
         path.push(name);
         Self::new(self.storage.clone(), path)
+    }
+
+    pub fn tree_node<T: SampleTreeConvertible>(&self) -> TreeStorageNode<T> {
+        TreeStorageNode::from_node(self.clone())
+    }
+
+    pub fn tree_child<T: SampleTreeConvertible>(&self, name: &str) -> TreeStorageNode<T> {
+        self.child(name).tree_node()
     }
 
     pub fn logger(&self) -> Result<HierarchicalLogger, ComponentError> {

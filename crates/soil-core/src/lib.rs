@@ -28,8 +28,8 @@ pub mod component {
         ObservableStorage, PathProviderNode, PathReceiverNode, PathStorageNode, PathValue,
         Provider, ProviderConvertibleExt, ProviderNode, Receiver, ReceiverConvertibleExt,
         ReceiverNode, Storage, StorageNode, StringProviderNode, StringReceiverNode,
-        StringStorageNode, StringValue, SubscriberHandle, SubscriptionUpdate, TypedProviderNode,
-        TypedReceiverNode, TypedStorageNode,
+        StringStorageNode, StringValue, SubscriberHandle, SubscriptionUpdate, TreeStorageNode,
+        TypedProviderNode, TypedReceiverNode, TypedStorageNode,
     };
 }
 
