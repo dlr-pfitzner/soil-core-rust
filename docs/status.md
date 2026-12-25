@@ -9,8 +9,8 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Binary message and value encodings
 - Sync-byte framing and binary TCP
 - History and current-state memory storage with queries and deletion
-- `FileStorage` with unlimited or size-bounded canonical segments, selective reads, append rollover, segment-aware backfill/splitting/deletion and restart persistence
-- Python/Swift-compatible binary sample files, segment names and escaped directory names
+- `FileStorage` with unlimited or size-bounded canonical segments, selective reads, append rollover, segment-aware backfill/splitting/deletion, restart persistence and alternative directory naming
+- Python/Swift-compatible binary sample files, segment names and default escaped directory names
 - Hosted and remote storage over TCP
 - Hierarchical subscriptions and observable storage with per-connection rules
 - Hosted and remote observable storage over TCP with response/update demultiplexing
@@ -39,7 +39,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - **Performance validation:** local Rust and matched Python/Java/Swift/Rust results exist; broader workloads, hardware and cross-direction comparisons are still missing. Swift teardown measurements include the reference socket's 50 ms poll overhead.
 - **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and independent single-file/two-segment persistent directories with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
 - **Interoperability:** Python, Java and Swift checks are executable in CI. Python covers bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java covers binary vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects, matched benchmarks and a Rust-hosted composition client scenario; the pinned Java reference has no `FileStorage`. The persistent binary layout has exact Python/Swift vectors. Swift runs a matched benchmark and a Rust-hosted composition client scenario. The pinned Java/Swift references have no `CompositeComponent` or `StoragePeer`; conformance-only full-duplex routers cover the client requester-provider direction, while hosted cross-language composition remains open.
-- **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. The size limit is soft across one millisecond. `FileDurability` offers unchanged `BestEffort` behavior plus opt-in file and directory sync policies; multi-node/multi-segment transactions and comprehensive power-loss guarantees remain open. Text/custom formats, alternative naming and multi-process access are not implemented. Required corrupt segments return errors; unaffected corrupt segments are not read.
+- **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. `FileNaming` supports alternative reversible directory naming through `with_naming` and `with_maximum_file_size_and_naming`. `FileDurability` offers unchanged `BestEffort` behavior plus opt-in file and directory sync policies. The size limit is soft across one millisecond. Text/custom formats, multi-process access, multi-node/multi-segment transactions and comprehensive power-loss guarantees remain open. Required corrupt segments return errors; unaffected corrupt segments are not read.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots and deletion updates are not added automatically; they are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
 - **Nodes and composition:** generic and typed nodes and the Python mounting, routing and observable-proxy semantics are implemented and tested, including TM/TC flows, remote-adapter loopback, live Python interoperability in both directions and concurrent fan-out barrier tests. Rust-hosted Java/Swift client interop covers mount routing, distributor/requester/subscriber prefixes, nested reads and storage reads/deletes through conformance-only peer routers; hosted Java/Swift composition remains open.
 - **Reconnecting:** the opt-in wrapper supports serialized and pipelined adapters, but sends are asynchronous and retries are at least once rather than exactly once. Subscription and other server-side state must be recreated with `on_open`; it is not restored implicitly. See [the reconnecting guide](reconnecting.md).
@@ -49,7 +49,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - JSON, Compact JSON and Protobuf encodings
 - Hosted Java/Swift composition suites
 - Additional transports such as UDP and WebSocket
-- Custom persistent storage formats and alternative directory naming
+- Custom persistent storage formats
 - Additional Swift interoperability runners
 - Production hardening, deployment guidance and a stable compatibility release
 

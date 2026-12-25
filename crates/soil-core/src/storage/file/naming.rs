@@ -3,6 +3,24 @@ use crate::storage::StorageError;
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 
+pub trait FileNaming: Send + Sync {
+    fn directory_name(&self, component: &str) -> Result<String, StorageError>;
+    fn component_for_directory_name(&self, name: &str) -> Option<String>;
+}
+
+#[derive(Debug, Default)]
+pub struct EscapedFileNaming;
+
+impl FileNaming for EscapedFileNaming {
+    fn directory_name(&self, component: &str) -> Result<String, StorageError> {
+        directory_name(component)
+    }
+
+    fn component_for_directory_name(&self, name: &str) -> Option<String> {
+        component_for_directory_name(name)
+    }
+}
+
 pub(crate) fn directory_name(component: &str) -> Result<String, StorageError> {
     if component.is_empty() {
         return Ok("%".to_owned());

@@ -1,13 +1,38 @@
 use std::fs;
+use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
 
 use super::format::BinarySampleFileFormat;
 use super::test_support::{TestDirectory, example_tree, pruned, time, values};
-use super::{FileDurability, FileStorage};
+use super::{EscapedFileNaming, FileDurability, FileNaming, FileStorage};
 use crate::components::{Provider, Storage};
 use crate::storage::{MemoryStorage, Query, StorageError};
 use crate::{Path, Sample, SampleTree, Value};
+
+struct PrefixedNaming;
+
+impl FileNaming for PrefixedNaming {
+    fn directory_name(&self, component: &str) -> Result<String, StorageError> {
+        Ok(format!("x{}", super::naming::directory_name(component)?))
+    }
+
+    fn component_for_directory_name(&self, name: &str) -> Option<String> {
+        super::naming::component_for_directory_name(name.strip_prefix('x')?)
+    }
+}
+
+struct FixedNaming(&'static str);
+
+impl FileNaming for FixedNaming {
+    fn directory_name(&self, _component: &str) -> Result<String, StorageError> {
+        Ok(self.0.to_owned())
+    }
+
+    fn component_for_directory_name(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
 
 #[test]
 fn all_value_types_and_special_paths_survive_reopen() {
@@ -71,6 +96,58 @@ fn all_value_types_and_special_paths_survive_reopen() {
 
     reopened.delete(&Query::new(Path::from(["root"]))).unwrap();
     assert!(!directory.join("root").exists());
+}
+
+#[test]
+fn custom_naming_is_used_for_writes_reads_and_deletes() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let path = Path::from(["root", "Room", "a/b"]);
+    let storage =
+        FileStorage::with_maximum_file_size_and_naming(&directory, 100, Arc::new(PrefixedNaming))
+            .unwrap();
+    accept_value(&storage, &path, 7, 1.0).unwrap();
+
+    let node = directory.join("xroot").join("x^room").join("xa%2Fb");
+    assert_eq!(file_names(&node), vec!["samples.bin"]);
+    drop(storage);
+
+    let reopened = FileStorage::with_naming(&directory, Arc::new(PrefixedNaming));
+    assert_eq!(values(&reopened, &path), vec![Value::Integer(7)]);
+    let default = FileStorage::with_naming(&directory, Arc::new(EscapedFileNaming));
+    assert_eq!(
+        default
+            .read(&Query::new(Path::from(["root"])))
+            .unwrap()
+            .total_samples(),
+        0
+    );
+
+    reopened.delete(&Query::new(Path::from(["root"]))).unwrap();
+    assert!(!directory.join("xroot").exists());
+}
+
+#[test]
+fn custom_naming_rejects_unsafe_directory_names() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    for name in [
+        "",
+        ".",
+        "..",
+        "../escape",
+        "a/b",
+        "a\\b",
+        "/tmp/escape",
+        "C:escape",
+    ] {
+        let storage = FileStorage::with_naming(&directory, Arc::new(FixedNaming(name)));
+        assert!(matches!(
+            accept_value(&storage, &Path::from(["root"]), 7, 1.0),
+            Err(StorageError::InvalidData(_))
+        ));
+        assert!(!directory.exists(), "{name:?}");
+    }
 }
 
 #[test]
@@ -735,6 +812,14 @@ fn maximum_file_size_must_be_positive() {
             temporary.storage_directory(),
             0,
             FileDurability::SyncFilesAndDirectories,
+        ),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
+        FileStorage::with_maximum_file_size_and_naming(
+            temporary.storage_directory(),
+            0,
+            Arc::new(EscapedFileNaming),
         ),
         Err(StorageError::InvalidData(_))
     ));

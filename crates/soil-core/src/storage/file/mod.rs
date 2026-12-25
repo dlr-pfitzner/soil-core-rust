@@ -12,4 +12,5 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use naming::{EscapedFileNaming, FileNaming};
 pub use storage::{FileDurability, FileStorage};

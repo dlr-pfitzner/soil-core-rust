@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 
 use super::format::BinarySampleFileFormat;
-use super::naming::{component_for_directory_name, directory_name};
+use super::naming::{EscapedFileNaming, FileNaming};
 use super::segments::{
     SampleRange, Segment, bounds, newest_segment, segment_key, segments as list_segments,
 };
@@ -53,10 +53,10 @@ struct Inner {
     state: Mutex<State>,
 }
 
-#[derive(Default)]
 struct State {
     append: BTreeMap<PathBuf, AppendState>,
     durability: FileDurability,
+    naming: Arc<dyn FileNaming>,
 }
 
 #[derive(Clone)]
@@ -80,15 +80,25 @@ impl AppendState {
 
 impl FileStorage {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
-        Self::with_optional_maximum_file_size_and_durability(
-            directory,
-            None,
-            FileDurability::BestEffort,
-        )
+        Self::with_durability(directory, FileDurability::BestEffort)
     }
 
     pub fn with_durability(directory: impl Into<PathBuf>, durability: FileDurability) -> Self {
-        Self::with_optional_maximum_file_size_and_durability(directory, None, durability)
+        Self::with_optional_maximum_file_size_durability_and_naming(
+            directory,
+            None,
+            durability,
+            Arc::new(EscapedFileNaming),
+        )
+    }
+
+    pub fn with_naming(directory: impl Into<PathBuf>, naming: Arc<dyn FileNaming>) -> Self {
+        Self::with_optional_maximum_file_size_durability_and_naming(
+            directory,
+            None,
+            FileDurability::BestEffort,
+            naming,
+        )
     }
 
     pub fn with_maximum_file_size(
@@ -108,17 +118,37 @@ impl FileStorage {
                 "maximum file size must be greater than zero".to_owned(),
             ));
         }
-        Ok(Self::with_optional_maximum_file_size_and_durability(
+        Ok(Self::with_optional_maximum_file_size_durability_and_naming(
             directory,
             Some(maximum),
             durability,
+            Arc::new(EscapedFileNaming),
         ))
     }
 
-    fn with_optional_maximum_file_size_and_durability(
+    pub fn with_maximum_file_size_and_naming(
+        directory: impl Into<PathBuf>,
+        maximum: u64,
+        naming: Arc<dyn FileNaming>,
+    ) -> Result<Self, StorageError> {
+        if maximum == 0 {
+            return Err(StorageError::InvalidData(
+                "maximum file size must be greater than zero".to_owned(),
+            ));
+        }
+        Ok(Self::with_optional_maximum_file_size_durability_and_naming(
+            directory,
+            Some(maximum),
+            FileDurability::BestEffort,
+            naming,
+        ))
+    }
+
+    fn with_optional_maximum_file_size_durability_and_naming(
         directory: impl Into<PathBuf>,
         maximum_file_size: Option<u64>,
         durability: FileDurability,
+        naming: Arc<dyn FileNaming>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -126,8 +156,9 @@ impl FileStorage {
                 format: BinarySampleFileFormat::new(),
                 maximum_file_size,
                 state: Mutex::new(State {
+                    append: BTreeMap::new(),
                     durability,
-                    ..State::default()
+                    naming,
                 }),
             }),
         }
@@ -148,7 +179,7 @@ impl FileStorage {
         let mut state = state.lock().map_err(|_| StorageError::Poisoned)?;
         let mut stamped = stamp_tree(tree, now);
         stamped.canonicalize();
-        let directory = directory_for(directory, path)?;
+        let directory = directory_for(directory, path, state.naming.as_ref())?;
         write_tree(&directory, format, *maximum_file_size, &mut state, &stamped)
     }
 
@@ -159,9 +190,15 @@ impl FileStorage {
             maximum_file_size: _,
             state,
         } = &*self.inner;
-        let _state = state.lock().map_err(|_| StorageError::Poisoned)?;
-        let directory = directory_for(directory, &query.path)?;
-        load_tree(&directory, format, query, query.depth)
+        let state = state.lock().map_err(|_| StorageError::Poisoned)?;
+        let directory = directory_for(directory, &query.path, state.naming.as_ref())?;
+        load_tree(
+            &directory,
+            format,
+            query,
+            query.depth,
+            state.naming.as_ref(),
+        )
     }
 
     fn delete_sync(&self, query: &Query) -> Result<(), StorageError> {
@@ -173,7 +210,7 @@ impl FileStorage {
         } = &*self.inner;
         let mut state = state.lock().map_err(|_| StorageError::Poisoned)?;
         let root = directory.clone();
-        let directory = directory_for(&root, &query.path)?;
+        let directory = directory_for(&root, &query.path, state.naming.as_ref())?;
         delete_tree(
             &directory,
             format,
@@ -239,12 +276,41 @@ where
     Ok(result?)
 }
 
-fn directory_for(root: &FilePath, path: &Path) -> Result<PathBuf, StorageError> {
+fn directory_for(
+    root: &FilePath,
+    path: &Path,
+    naming: &dyn FileNaming,
+) -> Result<PathBuf, StorageError> {
     let mut directory = root.to_path_buf();
     for component in path.iter() {
-        directory.push(directory_name(component)?);
+        directory = child_directory(&directory, component, naming)?;
     }
     Ok(directory)
+}
+
+fn child_directory(
+    directory: &FilePath,
+    component: &str,
+    naming: &dyn FileNaming,
+) -> Result<PathBuf, StorageError> {
+    let name = naming.directory_name(component)?;
+    validate_directory_name(&name)?;
+    Ok(directory.join(name))
+}
+
+fn validate_directory_name(name: &str) -> Result<(), StorageError> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || FilePath::new(name).is_absolute()
+        || name
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | ':'))
+    {
+        return Err(StorageError::InvalidData(format!(
+            "directory naming returned an unsafe path component {name:?}"
+        )));
+    }
+    Ok(())
 }
 
 fn write_tree(
@@ -261,13 +327,8 @@ fn write_tree(
         if child.samples.is_empty() && child.children.is_empty() {
             continue;
         }
-        write_tree(
-            &directory.join(directory_name(name)?),
-            format,
-            maximum_file_size,
-            state,
-            child,
-        )?;
+        let child_path = child_directory(directory, name, state.naming.as_ref())?;
+        write_tree(&child_path, format, maximum_file_size, state, child)?;
     }
     Ok(())
 }
@@ -597,19 +658,23 @@ fn load_tree(
     format: &BinarySampleFileFormat,
     query: &Query,
     depth: Option<u64>,
+    naming: &dyn FileNaming,
 ) -> Result<SampleTree, StorageError> {
     let samples = read_query_samples(directory, format, query)?;
     let mut children = BTreeMap::new();
     if depth != Some(0) {
         let child_depth = depth.map(|depth| depth - 1);
-        for (name, child) in child_directories(directory)? {
-            children.insert(name, load_tree(&child, format, query, child_depth)?);
+        for (name, child) in child_directories(directory, naming)? {
+            children.insert(name, load_tree(&child, format, query, child_depth, naming)?);
         }
     }
     Ok(SampleTree::new(samples, children))
 }
 
-fn child_directories(directory: &FilePath) -> Result<BTreeMap<String, PathBuf>, StorageError> {
+fn child_directories(
+    directory: &FilePath,
+    naming: &dyn FileNaming,
+) -> Result<BTreeMap<String, PathBuf>, StorageError> {
     let mut children = BTreeMap::new();
     for entry in directory_entries(directory)? {
         if !entry.file_type()?.is_dir() {
@@ -619,7 +684,10 @@ fn child_directories(directory: &FilePath) -> Result<BTreeMap<String, PathBuf>, 
         let Some(name) = name.to_str() else {
             continue;
         };
-        let Some(component) = component_for_directory_name(name) else {
+        if validate_directory_name(name).is_err() {
+            continue;
+        }
+        let Some(component) = naming.component_for_directory_name(name) else {
             continue;
         };
         children.insert(component, entry.path());
@@ -657,7 +725,7 @@ fn delete_tree(
         return Ok(());
     }
     let child_depth = depth.map(|depth| depth - 1);
-    for (_, child) in child_directories(directory)? {
+    for (_, child) in child_directories(directory, state.naming.as_ref())? {
         delete_tree(&child, format, maximum_file_size, state, query, child_depth)?;
         remove_if_empty(&child, state.durability)?;
     }
