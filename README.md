@@ -40,10 +40,11 @@ The first vertical slice contains:
 
 - `Value`, `Path`, `Timestamp`, `Sample`, `SampleTree` and all six message types
 - Unicode NFC handling for path components, child names and map keys
-- Binary, standard JSON and Compact JSON message/value encodings with deterministic output, ordered duplicate handling, strict UTF-8/base64 and arbitrary-length JSON number parsing
+- Binary, standard JSON, Compact JSON and Protobuf message/value encodings with deterministic output and format-specific duplicate handling
+- Strict JSON UTF-8/base64 and arbitrary-length number parsing, plus strict Protobuf UTF-8, wire-type, message-merge and `oneof` handling
 - Validation for truncation, trailing data, counts, unknown types, timestamps and nesting
 - Deterministic response-state, parser/framing and response-splitting boundary tests
-- Bounded `cargo-fuzz` smoke targets for binary decoding, framing and single/segmented persistent sample files in a separate fuzz workspace
+- Bounded `cargo-fuzz` smoke targets for binary and Protobuf decoding, framing and single/segmented persistent sample files in a separate fuzz workspace
 - Sync-byte framing with fragmentation and resynchronization
 - Synchronous history and current-state memory storage with range, depth and count queries
 - `FileStorage` with sync/async traits, optional size-bounded segments, selective reads, append rollover, per-segment backfill/delete rewrites, restart persistence, interchangeable directory naming and custom sample formats
@@ -57,7 +58,7 @@ The first vertical slice contains:
 - Size-aware response splitting with standard Data messages and per-chunk TCP backpressure
 - `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
-- Java binary codec and `InMemoryStorage` interoperability over loopback TCP in both directions, including 6,000-sample split responses
+- Java binary and Protobuf codec interoperability plus `InMemoryStorage` interoperability over loopback TCP in both directions, including 6,000-sample split responses
 - Java observable-storage interoperability in both directions, including independent subscribers and rule isolation
 - Java same-port host-generation reconnects with serialized, pipelined and subscription-restoring Rust clients
 - Hierarchical subscriptions with scoped exclusions, depth limits, rule clearing, trimmed updates without request IDs and per-connection isolation
@@ -70,18 +71,20 @@ The first vertical slice contains:
 - Trait-based `StoragePeer` for full-duplex hosted and remote roles on one connection, with ordered commands and response bypass for nested requests
 - Live Python composition interoperability in both directions, covering mounts, storage routing, distributor/requester/subscriber prefixes, subscriptions, responses and deletion
 - Rust-hosted composition interoperability with Java and Swift conformance peers, covering mount routing, distributor/requester/subscriber prefixes, nested reads, storage echoes, deletion and duplicate suppression
-- 18 binary vectors checked in both directions with Python and through Java/Rust decode/re-encode, 18 standard JSON and 18 Compact JSON vectors compared semantically in both directions, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
+- 18 binary vectors checked in both directions with Python and through Java/Rust decode/re-encode, 18 standard JSON and 18 Compact JSON vectors compared semantically in both directions, 18 Protobuf vectors checked byte-identically with Java and Rust, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, memory/file storage operations, segmented selective reads and end-to-end network workloads
 - A matched Python/Java/Swift/Rust benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
 - Ruff linting for the Python conformance tools
 
-This is a foundation, not yet the complete SOIL core. Protobuf, hosted Java/Swift composition suites, and additional transports are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `FileStorage::with_naming` and `FileStorage::with_maximum_file_size_and_naming` accept an `Arc<dyn FileNaming>` for alternative directory names. Strategies must reversibly and canonically map path components to safe single path components; reopening requires the same strategy. `EscapedFileNaming` remains the default and preserves Python/Swift interoperability. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+This is a foundation, not yet the complete SOIL core. Hosted Java/Swift composition suites and additional transports are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `FileStorage::with_naming` and `FileStorage::with_maximum_file_size_and_naming` accept an `Arc<dyn FileNaming>` for alternative directory names. Strategies must reversibly and canonically map path components to safe single path components; reopening requires the same strategy. `EscapedFileNaming` remains the default and preserves Python/Swift interoperability. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
 `FileDurability::BestEffort` remains the default. `FileStorage::with_durability` and `FileStorage::with_maximum_file_size_and_durability` opt into `SyncFiles` for file-content syncs or `SyncFilesAndDirectories` for additional directory-entry syncs. These policies do not make multi-node or multi-segment operations transactional and do not provide a comprehensive power-loss guarantee.
 
-`SampleFileFormat` defines independent, concatenatable sample encodings for custom persistent formats. `BinarySampleFileFormat::with_file_name` customizes binary sample and segment file names; `with_value_encoding` and `with_value_encoding_and_file_name` accept an `Arc<dyn ValueEncoding>` such as `JsonEncoding` or `CompactJsonEncoding`. `TextSampleFileFormat` stores one Unix timestamp and tagged value per UTF-8 line in `samples.txt`, uses `JsonEncoding` by default, accepts blank lines and CRLF when reading, and rejects encoded values containing invalid UTF-8 or line breaks. `FileStorageConfig` combines format, naming, durability and size limit through `FileStorage::with_config`; `with_format` and `with_maximum_file_size_and_format` provide shortcuts. The same format is required when reopening a directory. Format file names must be safe single path components, and custom plus default sample/segment names are reserved against directory collisions.
+`SampleFileFormat` defines independent, concatenatable sample encodings for custom persistent formats. `BinarySampleFileFormat::with_file_name` customizes binary sample and segment file names; `with_value_encoding` and `with_value_encoding_and_file_name` accept an `Arc<dyn ValueEncoding>` such as `JsonEncoding`, `CompactJsonEncoding` or `ProtobufEncoding`. `TextSampleFileFormat` stores one Unix timestamp and tagged value per UTF-8 line in `samples.txt`, uses `JsonEncoding` by default, accepts blank lines and CRLF when reading, and rejects encoded values containing invalid UTF-8 or line breaks. `FileStorageConfig` combines format, naming, durability and size limit through `FileStorage::with_config`; `with_format` and `with_maximum_file_size_and_format` provide shortcuts. The same format is required when reopening a directory. Format file names must be safe single path components, and custom plus default sample/segment names are reserved against directory collisions.
 
 `JsonEncoding` and `CompactJsonEncoding` implement both `MessageEncoding` and `ValueEncoding`. Compact JSON uses single-character field names and numeric message/value tags; full standard JSON field names are ignored. Both variants share strict UTF-8/base64 handling, arbitrary-length number parsing and a fixed 128-level nesting limit. Existing TCP adapters still use binary messages.
+
+`ProtobufEncoding` also implements both traits for all six messages and all value types, including tagged values and value content. It writes deterministic field, sample, child and map ordering; follows standard Protobuf scalar, merged-message, `oneof`, unknown-field and group rules; rejects invalid UTF-8 and malformed wire data; and uses a configurable nesting limit of 256 by default. The pinned Java reference checks 18 vectors byte-identically in both directions. The pinned Python and Swift references do not provide Protobuf codecs, and existing TCP adapters remain binary.
 
 Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStorage` for subscriptions. Each hosted connection gets its own rules and bounded update queue; a queue overflow closes that client rather than delaying or silently dropping updates for other clients. Subscription updates contain only new matching data, not an initial snapshot, and deletions are not published, matching the current SOIL specification. The remote observable adapter requires a `SplittableMessageConnection`; its default mode allows one in-flight read and its `pipelined` mode allows up to 64. `ObservableStorage` also has one optional role receiver alongside its independent subscriber queues; leaving it unset preserves the existing behavior. See [the compatibility profile](docs/compatibility.md) for the remaining limits.
 
@@ -103,6 +106,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo bench --workspace --no-run
 cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+cargo fuzz run protobuf_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 cargo fuzz run file_storage --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
 ```
@@ -151,6 +155,10 @@ python3 conformance/java_interop.py \
   --rust-cli target/debug/soil-codec \
   --rust-binary target/debug/soil-storage-node \
   --mode all
+python3 conformance/java_protobuf.py \
+  --java-core /path/to/soil-core-java \
+  --vectors conformance/vectors/protobuf.json \
+  --rust-cli target/debug/soil-codec
 python3 conformance/java_subscriptions.py \
   --java-core /path/to/soil-core-java \
   --rust-binary target/debug/soil-subscription-node \

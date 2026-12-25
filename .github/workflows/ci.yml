@@ -34,6 +34,8 @@ jobs:
           cargo clippy --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
       - name: Run binary decoder fuzz smoke
         run: cargo fuzz run binary_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
+      - name: Run Protobuf decoder fuzz smoke
+        run: cargo fuzz run protobuf_decode --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
       - name: Run framing fuzz smoke
         run: cargo fuzz run framing --sanitizer none -- -runs=10000 -seed=1 -max_len=4096
       - name: Run file storage fuzz smoke
@@ -87,6 +89,7 @@ jobs:
       - run: python3 -m pip install 'git+https://github.com/DLR-RB/soil-core-python.git@3280d33ad2a07d6b7b029e5cdb93ddae01ed0d0d'
       - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node --bin soil-composition-node --bin soil-benchmark
       - run: python3 conformance/java_interop.py --java-core java-core --vectors conformance/vectors/binary.json --rust-cli target/debug/soil-codec --rust-binary target/debug/soil-storage-node --mode all
+      - run: python3 conformance/java_protobuf.py --java-core java-core --vectors conformance/vectors/protobuf.json --rust-cli target/debug/soil-codec
       - run: python3 conformance/java_subscriptions.py --java-core java-core --rust-binary target/debug/soil-subscription-node --mode all
       - run: python3 conformance/java_reconnect.py --java-core java-core --storage-binary target/debug/soil-storage-node --subscription-binary target/debug/soil-subscription-node --mode all
       - run: python3 conformance/composition_live_java.py --java-core java-core --rust-binary target/debug/soil-composition-node

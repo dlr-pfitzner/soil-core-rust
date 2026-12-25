@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use serde::Deserialize;
-use soil_core::encoding::{BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding};
+use soil_core::encoding::{
+    BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding, ProtobufEncoding,
+};
 use soil_core::{Message, MessageType, Path, Sample, SampleTree, Timestamp, Value};
 
 #[derive(Deserialize)]
@@ -16,6 +18,7 @@ struct VectorCase {
     binary: Option<String>,
     json: Option<String>,
     json_roundtrip: Option<String>,
+    protobuf: Option<String>,
 }
 
 fn time(seconds: f64) -> Timestamp {
@@ -209,6 +212,39 @@ fn verify_json_vectors(path: &str, encoding: &dyn MessageEncoding) {
             &reencoded,
             case.json_roundtrip.as_deref().unwrap(),
             &format!("{} decode/re-encode", case.name),
+        );
+    }
+}
+
+#[test]
+fn java_protobuf_reference_vectors() {
+    let input = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../conformance/vectors/protobuf.json"
+    ))
+    .unwrap();
+    let vectors: VectorFile = serde_json::from_str(&input).unwrap();
+    let encoding = ProtobufEncoding::default();
+    assert_eq!(vectors.cases.len(), 18);
+    for case in vectors.cases {
+        let message = message_for_case(&case.name);
+        let expected = hex::decode(case.protobuf.as_deref().unwrap()).unwrap();
+        let encoded = encoding.encode(&message).unwrap();
+        assert_eq!(
+            encoded.as_ref(),
+            expected.as_slice(),
+            "{} encode",
+            case.name
+        );
+        let decoded = encoding
+            .decode(Bytes::from(expected.clone()))
+            .unwrap_or_else(|error| panic!("{} decode: {error}", case.name));
+        let reencoded = encoding.encode(&decoded).unwrap();
+        assert_eq!(
+            reencoded.as_ref(),
+            expected.as_slice(),
+            "{} decode/re-encode",
+            case.name
         );
     }
 }

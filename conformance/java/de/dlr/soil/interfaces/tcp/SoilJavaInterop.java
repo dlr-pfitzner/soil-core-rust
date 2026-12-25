@@ -11,6 +11,7 @@ import de.dlr.soil.data.Sample;
 import de.dlr.soil.data.SampleTree;
 import de.dlr.soil.data.Value;
 import de.dlr.soil.encoding.binary.BinaryEncoding;
+import de.dlr.soil.encoding.protobuf.ProtobufEncoding;
 import de.dlr.soil.framing.SyncByteLengthFraming;
 import de.dlr.soil.messaging.Message;
 import de.dlr.soil.messaging.MessageConnection;
@@ -54,6 +55,7 @@ public final class SoilJavaInterop {
         }
         switch (args[0]) {
             case "codec" -> codec();
+            case "protobuf-codec" -> protobufCodec();
             case "client" -> client(Integer.parseInt(args[1]), false);
             case "large-client" -> client(Integer.parseInt(args[1]), true);
             case "serve" -> serve(Integer.parseInt(args[1]));
@@ -80,6 +82,27 @@ public final class SoilJavaInterop {
             }
             byte[] decoded = encoding.encode(encoding.decode(hex.parseHex(parts[1])));
             System.out.println(parts[0] + "\t" + hex.formatHex(decoded));
+        }
+    }
+
+    private static void protobufCodec() throws Exception {
+        BinaryEncoding binary = new BinaryEncoding();
+        ProtobufEncoding protobuf = new ProtobufEncoding();
+        HexFormat hex = HexFormat.of();
+        BufferedReader reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+        String line;
+        while ((line = reader.readLine()) != null) {
+            String[] parts = line.split("\\t", -1);
+            if (parts.length != 3) {
+                throw new IllegalArgumentException("expected name, input format and hexadecimal input");
+            }
+            Message message =
+                    switch (parts[1]) {
+                        case "binary" -> binary.decode(hex.parseHex(parts[2]));
+                        case "protobuf" -> protobuf.decode(hex.parseHex(parts[2]));
+                        default -> throw new IllegalArgumentException("unknown input format: " + parts[1]);
+                    };
+            System.out.println(parts[0] + "\t" + hex.formatHex(protobuf.encode(message)));
         }
     }
 
