@@ -37,6 +37,8 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public final class SoilJavaInterop {
     private static final int LARGE_SAMPLES = 6000;
@@ -58,6 +60,7 @@ public final class SoilJavaInterop {
             case "subscription-server" -> subscriptionServer(Integer.parseInt(args[1]));
             case "subscription-multi-client" -> subscriptionMultiClient(Integer.parseInt(args[1]));
             case "subscription-multi-server" -> subscriptionMultiServer(Integer.parseInt(args[1]));
+            case "composition-client" -> compositionClient(Integer.parseInt(args[1]));
             case "reconnect-storage-server" -> reconnectStorageServer(Integer.parseInt(args[1]));
             case "reconnect-subscription-server" -> reconnectSubscriptionServer(Integer.parseInt(args[1]));
             default -> throw new IllegalArgumentException("unknown command: " + args[0]);
@@ -212,6 +215,48 @@ public final class SoilJavaInterop {
 
     private static SampleTree valueTree(long value) {
         return new SampleTree(Value.of(value), Instant.ofEpochSecond(0, value * 1_000L));
+    }
+
+    private static void compositionClient(int port) throws Exception {
+        TcpSocketConnection socket = new TcpSocketClient("127.0.0.1", port).connect();
+        MessageConnection connection = connect(socket);
+        RemoteObservableStorage remote = new RemoteObservableStorage(
+                connection, false, Duration.ofSeconds(15));
+        CompositionCollector collector = new CompositionCollector();
+        try {
+            remote.setReceiver(collector).join();
+            runCompositionScenario(remote, collector);
+        } finally {
+            connection.close();
+            socket.close();
+        }
+    }
+
+    private static void runCompositionScenario(
+            RemoteObservableStorage remote, CompositionCollector collector) throws Exception {
+        Path ready = Path.of("root", "device", "ready");
+        Path response = Path.of("root", "device", "resp");
+        Path seen = Path.of("root", "device", "seen");
+        Path storageRoot = Path.of("root", "storage");
+        Path storagePath = Path.of("root", "storage", "x");
+        for (Path path : List.of(ready, response, seen, storageRoot)) {
+            remote.subscribe(path, null).join();
+        }
+        readBarrier(remote, Path.of("root"));
+
+        remote.accept(valueTree(0), Path.of("root", "device", "start")).join();
+        collector.expect(ready, 0);
+        remote.accept(valueTree(0), Path.of("root", "device", "cmd")).join();
+        collector.expect(response, 1);
+        remote.accept(valueTree(9), Path.of("root", "device", "temp")).join();
+        collector.expect(seen, 9);
+
+        remote.accept(valueTree(2), storagePath).join();
+        collector.expect(storagePath, 2);
+        SampleTree stored = readBarrier(remote, storagePath);
+        remote.delete(storagePath, null, null, null, null).join();
+        SampleTree deleted = readBarrier(remote, storagePath);
+        System.out.println(compositionResult(collector.updates, stored, deleted, seen));
     }
 
     private static void subscriptionServer(int port) throws Exception {
@@ -419,6 +464,35 @@ public final class SoilJavaInterop {
     private record Update(Path path, SampleTree tree) {
     }
 
+    private static final class CompositionCollector implements Receiver {
+        private final List<Update> updates = new CopyOnWriteArrayList<>();
+        private final LinkedBlockingQueue<Update> pending = new LinkedBlockingQueue<>();
+
+        @Override
+        public CompletableFuture<Void> accept(SampleTree tree, Path path) {
+            Update update = new Update(path, tree);
+            updates.add(update);
+            pending.add(update);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        private void expect(Path path, long value) throws InterruptedException {
+            Update update = pending.poll(15, TimeUnit.SECONDS);
+            if (update == null) {
+                throw new AssertionError("timed out waiting for " + path);
+            }
+            if (!update.path().equals(path)) {
+                throw new AssertionError("expected update for " + path + ", got " + update.path());
+            }
+            Long actual = update.tree().samples().size() == 1
+                    ? update.tree().samples().get(0).value().integerValue()
+                    : null;
+            if (!Long.valueOf(value).equals(actual)) {
+                throw new AssertionError("expected " + value + " at " + path + ", got " + actual);
+            }
+        }
+    }
+
     private static final class Collector implements Receiver {
         private final List<Update> updates = new CopyOnWriteArrayList<>();
 
@@ -569,6 +643,15 @@ public final class SoilJavaInterop {
                     .append('}');
         }
         return result.append(']').toString();
+    }
+
+    private static String compositionResult(
+            List<Update> updates, SampleTree stored, SampleTree deleted, Path seen) {
+        long seenCount = updates.stream().filter(update -> update.path().equals(seen)).count();
+        return "{\"updates\":" + updatesJson(updates)
+                + ",\"stored\":" + valuesJson(stored)
+                + ",\"deleted\":" + valuesJson(deleted)
+                + ",\"seenCount\":" + seenCount + "}";
     }
 
     private static String subscriptionResult(

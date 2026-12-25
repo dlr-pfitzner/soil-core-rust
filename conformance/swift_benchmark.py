@@ -20,9 +20,12 @@ SCENARIOS = (
 
 
 class SwiftRunner:
-    def __init__(self, swift_core, configuration="release"):
+    def __init__(
+        self, swift_core, configuration="release", executable_name="SoilSwiftBenchmark"
+    ):
         self.swift_core = swift_core.resolve()
         self.configuration = configuration
+        self.executable_name = executable_name
         self.temporary_directory = tempfile.TemporaryDirectory(
             prefix="soil-swift-benchmark-"
         )
@@ -62,7 +65,7 @@ class SwiftRunner:
         binary_directory = run_command(
             [*command, "--show-bin-path"], env=environment, timeout=60
         ).stdout.strip()
-        executable_name = "SoilSwiftBenchmark"
+        executable_name = self.executable_name
         if os.name == "nt":
             executable_name += ".exe"
         self.executable = Path(binary_directory) / executable_name

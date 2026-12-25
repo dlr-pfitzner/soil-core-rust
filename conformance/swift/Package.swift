@@ -21,6 +21,14 @@ let package = Package(
                 .product(name: "SoilSocket", package: "soil-core-swift")
             ],
             swiftSettings: swiftSettings
+        ),
+        .executableTarget(
+            name: "SoilSwiftComposition",
+            dependencies: [
+                .product(name: "Soil", package: "soil-core-swift"),
+                .product(name: "SoilSocket", package: "soil-core-swift")
+            ],
+            swiftSettings: swiftSettings
         )
     ]
 )
