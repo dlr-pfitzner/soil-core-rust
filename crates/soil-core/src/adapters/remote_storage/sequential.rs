@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+use super::super::lifecycle::{Lifecycle, OnCloseCallback};
 use crate::adapters::query::apply_query;
 use crate::components::ComponentError;
 use crate::messaging::MessageConnection;
@@ -12,6 +14,7 @@ use crate::{Message, MessageType, Path, SampleTree};
 
 pub(super) struct SequentialStorage {
     inner: Mutex<SequentialInner>,
+    lifecycle: Arc<Lifecycle>,
 }
 
 struct SequentialInner {
@@ -34,11 +37,33 @@ impl SequentialStorage {
                 request_timeout,
                 idle_timeout,
             }),
+            lifecycle: Arc::new(Lifecycle::default()),
         }
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.lifecycle.is_open()
+    }
+
+    pub(super) fn on_close(&self, callback: Option<OnCloseCallback>) {
+        self.lifecycle.on_close(callback);
+    }
+
+    pub(super) async fn close(&self) -> Result<(), ComponentError> {
+        self.lifecycle.close();
+        self.inner.lock().await.connection.close().await?;
+        Ok(())
+    }
+
     pub(super) async fn send(&self, message: Message) -> Result<(), ComponentError> {
-        self.inner.lock().await.connection.send(&message).await?;
+        if !self.lifecycle.is_open() {
+            return Err(ComponentError::Closed);
+        }
+        let mut inner = self.inner.lock().await;
+        if !self.lifecycle.is_open() {
+            return Err(ComponentError::Closed);
+        }
+        inner.connection.send(&message).await?;
         Ok(())
     }
 
@@ -48,22 +73,28 @@ impl SequentialStorage {
     }
 
     pub(super) async fn read(&self, query: Query) -> Result<SampleTree, ComponentError> {
+        if !self.lifecycle.is_open() {
+            return Err(ComponentError::Closed);
+        }
         let mut inner = self.inner.lock().await;
-        read_remote(&mut inner, query).await
+        read_remote(&mut inner, query, &self.lifecycle).await
     }
 
     pub(super) async fn delete(&self, query: Query) -> Result<(), ComponentError> {
         let mut message = Message::new(MessageType::Deletion, query.path.clone());
         apply_query(&mut message, &query);
-        self.inner.lock().await.connection.send(&message).await?;
-        Ok(())
+        self.send(message).await
     }
 }
 
 async fn read_remote(
     inner: &mut SequentialInner,
     query: Query,
+    lifecycle: &Lifecycle,
 ) -> Result<SampleTree, ComponentError> {
+    if !lifecycle.is_open() {
+        return Err(ComponentError::Closed);
+    }
     let id = inner.next_id;
     inner.next_id = if inner.next_id == i64::MAX {
         1
@@ -81,6 +112,9 @@ async fn read_remote(
     let mut received = 0u64;
     let mut expected = None;
     loop {
+        if !lifecycle.is_open() {
+            return Err(ComponentError::Closed);
+        }
         let remaining = inner.request_timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             break;
@@ -90,10 +124,17 @@ async fn read_remote(
         } else {
             remaining
         };
-        let next = tokio::time::timeout(wait, inner.connection.receive()).await;
+        let next = tokio::select! {
+            _ = lifecycle.notified() => return Err(ComponentError::Closed),
+            next = tokio::time::timeout(wait, inner.connection.receive()) => next,
+        };
         let message = match next {
             Ok(Ok(Some(message))) => message,
-            Ok(Ok(None)) | Err(_) => break,
+            Ok(Ok(None)) => {
+                lifecycle.close();
+                break;
+            }
+            Err(_) => break,
             Ok(Err(TransportError::Reconnect {
                 generation: disconnected,
                 ..
@@ -103,7 +144,10 @@ async fn read_remote(
                 }
                 continue;
             }
-            Ok(Err(error)) => return Err(error.into()),
+            Ok(Err(error)) => {
+                lifecycle.close();
+                return Err(error.into());
+            }
         };
         if message.message_type != MessageType::Data || message.id != Some(id) {
             continue;

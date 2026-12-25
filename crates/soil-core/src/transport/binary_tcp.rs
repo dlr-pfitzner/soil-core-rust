@@ -106,6 +106,11 @@ impl MessageConnection for BinaryTcpConnection {
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
         BinaryTcpConnection::send_response(self, message).await
     }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.stream.shutdown().await?;
+        Ok(())
+    }
 }
 
 impl SplittableMessageConnection for BinaryTcpConnection {
@@ -141,6 +146,11 @@ impl MessageSender for BinaryTcpSender {
 
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
         send_response(&mut self.stream, &self.framing, &self.encoding, message).await
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.stream.shutdown().await?;
+        Ok(())
     }
 }
 

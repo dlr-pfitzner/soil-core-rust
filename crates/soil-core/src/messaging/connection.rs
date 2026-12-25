@@ -14,6 +14,14 @@ pub trait MessageSender: Send {
     fn generation(&self) -> u64 {
         0
     }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -22,6 +30,14 @@ pub trait MessageReceiver: Send {
 
     fn is_reconnecting(&self) -> bool {
         false
+    }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
     }
 }
 
@@ -36,6 +52,14 @@ pub trait MessageConnection: Send {
 
     fn generation(&self) -> u64 {
         0
+    }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        Ok(())
     }
 }
 

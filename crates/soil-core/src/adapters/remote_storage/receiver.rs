@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, OwnedSemaphorePermit, oneshot};
 use tokio::time::Instant;
 
+use super::super::lifecycle::Lifecycle;
 use crate::components::{AsyncReceiver, ComponentError};
 use crate::messaging::MessageReceiver;
 use crate::storage::{Query, read_node};
@@ -97,25 +97,35 @@ impl PendingRequest {
 pub(super) async fn run(
     mut receiver: Box<dyn MessageReceiver>,
     pending: PendingMap,
-    closed: Arc<AtomicBool>,
+    lifecycle: Arc<Lifecycle>,
     updates: Option<Arc<dyn AsyncReceiver>>,
 ) {
     loop {
-        match receiver.receive().await {
+        if !lifecycle.is_open() {
+            fail_all_closed(&pending).await;
+            return;
+        }
+        let received = tokio::select! {
+            _ = lifecycle.notified() => {
+                fail_all_closed(&pending).await;
+                return;
+            }
+            received = receiver.receive() => received,
+        };
+        match received {
             Ok(Some(message)) => {
                 if let Err(error) = route(message, &pending, updates.as_ref()).await {
-                    closed.store(true, Ordering::Release);
+                    lifecycle.close();
                     fail_all(&pending, error.to_string()).await;
                     return;
                 }
             }
             Ok(None) => {
-                closed.store(true, Ordering::Release);
                 finish_all(&pending).await;
                 if receiver.is_reconnecting() {
-                    closed.store(false, Ordering::Release);
                     continue;
                 }
+                lifecycle.close();
                 return;
             }
             Err(TransportError::Reconnect { generation, .. }) => {
@@ -123,11 +133,11 @@ pub(super) async fn run(
                 if receiver.is_reconnecting() {
                     continue;
                 }
-                closed.store(true, Ordering::Release);
+                lifecycle.close();
                 return;
             }
             Err(error) => {
-                closed.store(true, Ordering::Release);
+                lifecycle.close();
                 fail_all(&pending, error.to_string()).await;
                 return;
             }
@@ -221,6 +231,18 @@ async fn finish_all(pending: &PendingMap) {
         .collect::<Vec<_>>();
     for request in requests {
         request.lock().await.finish();
+    }
+}
+
+pub(super) async fn fail_all_closed(pending: &PendingMap) {
+    let requests = pending
+        .lock()
+        .await
+        .drain()
+        .map(|(_, request)| request)
+        .collect::<Vec<_>>();
+    for request in requests {
+        request.lock().await.fail(ComponentError::Closed);
     }
 }
 

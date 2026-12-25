@@ -75,6 +75,25 @@ impl RemoteObservableStorage {
         }
     }
 
+    pub fn is_open(&self) -> bool {
+        self.storage.is_open()
+    }
+
+    pub fn on_close<F>(&self, callback: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.storage.on_close(callback);
+    }
+
+    pub fn clear_on_close(&self) {
+        self.storage.clear_on_close();
+    }
+
+    pub async fn close(&self) -> Result<(), ComponentError> {
+        self.storage.close().await
+    }
+
     pub fn set_receiver(&self, receiver: Option<Arc<dyn AsyncReceiver>>) {
         *self.receiver.lock().expect("receiver lock poisoned") = receiver;
     }
