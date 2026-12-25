@@ -115,6 +115,24 @@ python3 conformance/java_protobuf.py \
 
 A deliberate vector update uses `--generate` instead of `--rust-cli`. Review the resulting diff together with the independent Rust case constructor; vector updates must not weaken existing coverage.
 
+### UDP interoperability
+
+`udp_interop.py` runs the same three-sample write/read/delete scenario over UDP in both directions: Rust `HostedStorage` with a Python or Java client, then a Python or Java host with a Rust client. Reads poll with a bounded deadline because UDP may reorder Data, Delete and Request messages; no fixed sleeps are used for synchronization.
+
+```bash
+cargo build --bin soil-storage-node
+python3 conformance/udp_interop.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node \
+  --mode python
+python3 conformance/udp_interop.py \
+  --java-core /path/to/soil-core-java \
+  --rust-binary target/debug/soil-storage-node \
+  --mode java
+```
+
+All listeners bind explicitly to `127.0.0.1`. The Python reference uses `localHost="127.0.0.1"`. The Java harness in `conformance/java/de/dlr/soil/interfaces/udp/` uses the reference `UdpConnection` with an explicitly loopback-bound `DatagramSocket`, since the reference `UdpSocket` constructor binds a wildcard address. The Java host delivers the first datagram only after its receiver is initialized because the Java connection does not buffer frames in that window. UDP hosts are terminated after the scenario because remote close is not signaled by the transport.
+
 ### Java subscriptions
 
 `java_subscriptions.py` uses the same pinned Java runner for live `RemoteObservableStorage` and `HostedObservableStorage` checks in both directions. The scenario covers inclusion, exclusion, depth, rule clearing, echoes, response/update demultiplexing, no initial snapshot and no deletion update. Read barriers order control messages without fixed sleeps, and a final sentinel update makes missing or erroneous earlier updates visible. Java clients disable their local reception filter so unexpected server updates remain visible in the comparison. Two independent subscribers are also tested against each host, including rule clearing on one connection and inclusion on the other. The Java multi-client host uses `MultiSubscriberStorage` with one `StorageSubscription` per connection; all test listeners bind explicitly to loopback. The Java test host serializes incoming messages and uses synchronous joins around `InMemoryStorage` so the read barriers are deterministic; this is test harness behavior, not a claim about production Java hosting concurrency.

@@ -45,7 +45,8 @@ The first vertical slice contains:
 - Validation for truncation, trailing data, counts, unknown types, timestamps and nesting
 - Deterministic response-state, parser/framing and response-splitting boundary tests
 - Bounded `cargo-fuzz` smoke targets for binary and Protobuf decoding, framing and single/segmented persistent sample files in a separate fuzz workspace
-- Sync-byte framing with fragmentation and resynchronization
+- Sync-byte framing with fragmentation and resynchronization, plus datagram-preserving UDP without an additional framing layer
+- UDP sockets with per-remote logical connections, bounded buffering, payload limits, generic encodings, split handles and size-aware response splitting
 - Synchronous history and current-state memory storage with range, depth and count queries
 - `FileStorage` with sync/async traits, optional size-bounded segments, selective reads, append rollover, per-segment backfill/delete rewrites, restart persistence, interchangeable directory naming and custom sample formats
 - Python/Swift-compatible binary sample encoding, standard and compact JSON value encodings in binary files and editable JSON-lines text files, with canonical segment names and default escaped directory names
@@ -58,6 +59,7 @@ The first vertical slice contains:
 - Size-aware response splitting with standard Data messages and per-chunk TCP backpressure
 - `TCP_NODELAY` for small request/response latency and linear bulk merges for large trees
 - Live TCP write/read/delete interoperability with Python in both directions, including 6,000-sample split responses and concurrent large/small reads
+- Live UDP write/read/delete interoperability with Python and Java in both directions over explicitly loopback-bound sockets
 - Java binary and Protobuf codec interoperability plus `InMemoryStorage` interoperability over loopback TCP in both directions, including 6,000-sample split responses
 - Java observable-storage interoperability in both directions, including independent subscribers and rule isolation
 - Java same-port host-generation reconnects with serialized, pipelined and subscription-restoring Rust clients
@@ -76,7 +78,7 @@ The first vertical slice contains:
 - A matched Python/Java/Swift/Rust benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
 - Ruff linting for the Python conformance tools
 
-This is a foundation, not yet the complete SOIL core. Hosted Java/Swift composition suites and additional transports are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `FileStorage::with_naming` and `FileStorage::with_maximum_file_size_and_naming` accept an `Arc<dyn FileNaming>` for alternative directory names. Strategies must reversibly and canonically map path components to safe single path components; reopening requires the same strategy. `EscapedFileNaming` remains the default and preserves Python/Swift interoperability. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
+This is a foundation, not yet the complete SOIL core. Hosted Java/Swift composition suites and additional transports such as WebSocket are still planned. `FileStorage::new` retains one unbounded `samples.bin` per node for compatibility; `FileStorage::with_maximum_file_size` enables canonical time-based segments with a soft size limit. Samples within one millisecond are never split, required corrupt segments return errors, and directories must still be used exclusively by one storage instance or process. `FileStorage::with_naming` and `FileStorage::with_maximum_file_size_and_naming` accept an `Arc<dyn FileNaming>` for alternative directory names. Strategies must reversibly and canonically map path components to safe single path components; reopening requires the same strategy. `EscapedFileNaming` remains the default and preserves Python/Swift interoperability. `RemoteStorage::new` retains the serialized behavior. `RemoteStorage::pipelined` opts into request pipelining with up to 64 in-flight requests; `pipelined_with_limits` configures the bound and requires a `SplittableMessageConnection`. Hosted storage still processes incoming messages sequentially. Independent Data messages are not split automatically and must fit the frame limit or be chunked by the application.
 
 `FileDurability::BestEffort` remains the default. `FileStorage::with_durability` and `FileStorage::with_maximum_file_size_and_durability` opt into `SyncFiles` for file-content syncs or `SyncFilesAndDirectories` for additional directory-entry syncs. These policies do not make multi-node or multi-segment operations transactional and do not provide a comprehensive power-loss guarantee.
 
@@ -85,6 +87,10 @@ This is a foundation, not yet the complete SOIL core. Hosted Java/Swift composit
 `JsonEncoding` and `CompactJsonEncoding` implement both `MessageEncoding` and `ValueEncoding`. Compact JSON uses single-character field names and numeric message/value tags; full standard JSON field names are ignored. Both variants share strict UTF-8/base64 handling, arbitrary-length number parsing and a fixed 128-level nesting limit. Existing TCP adapters still use binary messages.
 
 `ProtobufEncoding` also implements both traits for all six messages and all value types, including tagged values and value content. It writes deterministic field, sample, child and map ordering; follows standard Protobuf scalar, merged-message, `oneof`, unknown-field and group rules; rejects invalid UTF-8 and malformed wire data; and uses a configurable nesting limit of 256 by default. The pinned Java reference checks 18 vectors byte-identically in both directions. The pinned Python and Swift references do not provide Protobuf codecs, and existing TCP adapters remain binary.
+
+`UdpSocket::bind` and `bind_with_config` provide shared datagram sockets. `connect` returns an outgoing logical connection and `accept` waits for the first datagram from a new remote; each remote address has at most one open connection. `UdpConnection` sends and receives one frame per datagram and converts through `with_encoding` or `binary` into a `MessageConnection`, including split sender/receiver handles. Incoming frames are buffered before acceptance, with the oldest frames dropped beyond `max_pending_frames` (1,000 by default). Oversized incoming datagrams are dropped rather than truncated. `send_response` splits responses to the configured payload limit, capped at 65,507 bytes for IPv4 UDP; independent Data messages are not split.
+
+UDP does not guarantee delivery, order, freedom from duplicates or remote close detection. Applications that require those properties must add reliability above UDP. `max_consecutive_errors` closes a socket after repeated receive errors (10 by default, zero disables the limit). Python and Java storage interoperability is tested in both directions over loopback. The Java harness uses the reference `UdpConnection` with an explicitly loopback-bound `DatagramSocket`, not the reference `UdpSocket` constructor that binds a wildcard address.
 
 Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStorage` for subscriptions. Each hosted connection gets its own rules and bounded update queue; a queue overflow closes that client rather than delaying or silently dropping updates for other clients. Subscription updates contain only new matching data, not an initial snapshot, and deletions are not published, matching the current SOIL specification. The remote observable adapter requires a `SplittableMessageConnection`; its default mode allows one in-flight read and its `pipelined` mode allows up to 64. `ObservableStorage` also has one optional role receiver alongside its independent subscriber queues; leaving it unset preserves the existing behavior. See [the compatibility profile](docs/compatibility.md) for the remaining limits.
 
@@ -127,7 +133,7 @@ python3 conformance/python_reference.py \
   --python-core /path/to/soil-core-python \
   --vectors conformance/vectors/compact-json.json \
   --rust-cli target/debug/soil-codec
-cargo build --bin soil-subscription-node --bin soil-composition-node
+cargo build --bin soil-subscription-node --bin soil-composition-node --bin soil-storage-node
 python3 conformance/subscriptions_live_python.py \
   --python-core /path/to/soil-core-python \
   --rust-binary target/debug/soil-subscription-node \
@@ -136,6 +142,10 @@ python3 conformance/composition_live_python.py \
   --python-core /path/to/soil-core-python \
   --rust-binary target/debug/soil-composition-node \
   --mode all
+python3 conformance/udp_interop.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node \
+  --mode python
 cargo build --bin soil-file-storage --bin soil-storage-node
 python3 conformance/file_storage_python.py \
   --python-core /path/to/soil-core-python \
@@ -171,6 +181,10 @@ python3 conformance/java_reconnect.py \
 python3 conformance/composition_live_java.py \
   --java-core /path/to/soil-core-java \
   --rust-binary target/debug/soil-composition-node
+python3 conformance/udp_interop.py \
+  --java-core /path/to/soil-core-java \
+  --rust-binary target/debug/soil-storage-node \
+  --mode java
 ```
 
 Run the Swift composition client check with Swift 6.2+ and a local Swift core checkout at the pinned commit:
