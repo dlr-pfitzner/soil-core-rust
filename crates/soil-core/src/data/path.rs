@@ -1,7 +1,7 @@
 use std::fmt;
 use std::ops::Deref;
 
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 #[derive(Clone, Default, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Path(Vec<String>);
@@ -169,7 +169,11 @@ impl fmt::Display for Path {
 }
 
 pub(crate) fn normalize_name(name: &str) -> String {
-    name.nfc().collect()
+    if is_nfc(name) {
+        name.to_owned()
+    } else {
+        name.nfc().collect()
+    }
 }
 
 #[cfg(test)]
