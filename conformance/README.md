@@ -262,7 +262,7 @@ The pinned Java and Swift references do not provide `CompositeComponent` or `Sto
 
 ## Logging reference tests
 
-`crates/soil-core/src/logging/tests.rs` covers behavioral cases from the pinned Python/Java/Swift logging tests in Rust. It checks all five level names and priorities, strict normative parsing, default and explicit thresholds, timestamped string samples and exact paths, simple-child level snapshots, hierarchical parent inheritance and overrides, null reset, invalid-level fallback, immediate child-with-level visibility, the reserved `level` child and receiver/storage node convenience constructors. These are behavioral reference tests; no additional cross-language logging runner is claimed.
+`crates/soil-core/src/logging/tests.rs` covers behavioral cases from the pinned Python/Java/Swift logging tests in Rust. It checks all five level names and priorities, strict normative parsing, default and explicit thresholds, timestamped string samples and exact paths, simple-child level snapshots, hierarchical parent inheritance and overrides, null reset, invalid-level fallback, immediate child-with-level visibility, the reserved `level` child and receiver/storage node convenience constructors. Additional cases cover `NoLogger` level retention and independent children, empty `OptionalLogger` no-op behavior, delegation of paths/receivers/levels/messages/children and replacing or clearing the wrapped logger. These are behavioral reference tests; no additional cross-language logging runner is claimed.
 
 ## Response and parser hardening
 
