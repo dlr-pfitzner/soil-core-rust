@@ -133,6 +133,19 @@ python3 conformance/udp_interop.py \
 
 All listeners bind explicitly to `127.0.0.1`. The Python reference uses `localHost="127.0.0.1"`. The Java harness in `conformance/java/de/dlr/soil/interfaces/udp/` uses the reference `UdpConnection` with an explicitly loopback-bound `DatagramSocket`, since the reference `UdpSocket` constructor binds a wildcard address. The Java host delivers the first datagram only after its receiver is initialized because the Java connection does not buffer frames in that window. UDP hosts are terminated after the scenario because remote close is not signaled by the transport.
 
+### WebSocket interoperability
+
+`websocket_interop.py` runs the same three-sample write/read/delete scenario over WebSocket with standard JSON messages in both directions: Rust `HostedStorage` with a Python `RemoteStorage`, then a Python host with a Rust client. The Rust unit tests additionally cover handshake vectors, binary and text messages, fragmentation, interleaved ping/pong, close behavior, path rejection, message limits, masking direction, response splitting and hosted/remote storage.
+
+```bash
+cargo build --bin soil-storage-node
+python3 conformance/websocket_interop.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-storage-node
+```
+
+All listeners bind explicitly to `127.0.0.1`; readiness comes from the handshake and bounded polling uses yield points rather than fixed sleeps. The implementation supports `ws://` without TLS, extensions or subprotocols. Its default message limit is 1,048,576 bytes and its HTTP handshake-header limit is 16 KiB. A default server accepts any path; a configured path is normalized and a mismatch is closed after upgrade with code 1008. Closing the listener leaves established connections open. Independent Data messages are not split, while `send_response` uses the configured message limit.
+
 ### Java subscriptions
 
 `java_subscriptions.py` uses the same pinned Java runner for live `RemoteObservableStorage` and `HostedObservableStorage` checks in both directions. The scenario covers inclusion, exclusion, depth, rule clearing, echoes, response/update demultiplexing, no initial snapshot and no deletion update. Read barriers order control messages without fixed sleeps, and a final sentinel update makes missing or erroneous earlier updates visible. Java clients disable their local reception filter so unexpected server updates remain visible in the comparison. Two independent subscribers are also tested against each host, including rule clearing on one connection and inclusion on the other. The Java multi-client host uses `MultiSubscriberStorage` with one `StorageSubscription` per connection; all test listeners bind explicitly to loopback. The Java test host serializes incoming messages and uses synchronous joins around `InMemoryStorage` so the read barriers are deterministic; this is test harness behavior, not a claim about production Java hosting concurrency.
@@ -301,5 +314,4 @@ uv tool run ruff check conformance
 ## Planned extensions
 
 - Larger cross-language differential fuzz campaigns
-- Protobuf vectors
 - Hosted Java/Swift composition and additional Swift interoperability runners

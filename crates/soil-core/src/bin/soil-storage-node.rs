@@ -5,11 +5,14 @@ use std::time::Duration;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 use soil_core::adapters::{HostedStorage, RemoteStorage};
 use soil_core::components::AsyncStorage;
+use soil_core::encoding::JsonEncoding;
 use soil_core::messaging::{
     ReconnectingConfig, ReconnectingConnection, SplittableMessageConnection,
 };
 use soil_core::storage::{FileStorage, MemoryStorage, Query};
-use soil_core::transport::{BinaryTcpConnection, TransportError, UdpSocket};
+use soil_core::transport::{
+    BinaryTcpConnection, TransportError, UdpSocket, WebSocketClient, WebSocketServer,
+};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -120,6 +123,19 @@ async fn udp_serve(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn websocket_serve(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut server = WebSocketServer::bind(address).await?;
+    println!("{}", server.local_addr()?);
+    let connection = server.accept().await?;
+    let mut hosted = HostedStorage::new(
+        Arc::new(MemoryStorage::new()),
+        Box::new(connection.with_encoding(JsonEncoding::new())),
+    );
+    hosted.run().await?;
+    server.close();
+    Ok(())
+}
+
 async fn read_until(
     remote: &RemoteStorage,
     path: &Path,
@@ -174,6 +190,27 @@ async fn udp_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", result.total_samples());
     drop(remote);
     socket.close().await;
+    Ok(())
+}
+
+async fn websocket_client(address: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let connection = WebSocketClient::new()
+        .connect(address)
+        .await?
+        .with_encoding(JsonEncoding::new());
+    let remote = RemoteStorage::new(
+        Box::new(connection),
+        Duration::from_secs(2),
+        Duration::from_millis(50),
+    );
+    let path = Path::from(["interop"]);
+    remote.accept(scenario_tree(), path.clone()).await?;
+    let result = read_until(&remote, &path, 3).await?;
+    println!("{}", tree_json(&result));
+    remote.delete(Query::new(path.clone())).await?;
+    let result = read_until(&remote, &path, 0).await?;
+    println!("{}", result.total_samples());
+    drop(remote);
     Ok(())
 }
 
@@ -340,6 +377,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "serve" => serve(&address).await,
         "udp-serve" => udp_serve(&address).await,
         "udp-client" => udp_client(&address).await,
+        "websocket-serve" => websocket_serve(&address).await,
+        "websocket-client" => websocket_client(&address).await,
         "serve-persistent" => {
             let directory = arguments.next().ok_or("missing directory")?;
             serve_persistent(&address, &directory).await
@@ -350,7 +389,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "reconnect-client" => reconnect_client(&address, false).await,
         "reconnect-pipeline-client" => reconnect_client(&address, true).await,
         _ => Err(
-            "usage: soil-storage-node serve|udp-serve|serve-persistent|client|udp-client|large-client|pipeline-client|reconnect-client|reconnect-pipeline-client <address> [directory]"
+            "usage: soil-storage-node serve|udp-serve|websocket-serve|serve-persistent|client|udp-client|websocket-client|large-client|pipeline-client|reconnect-client|reconnect-pipeline-client <address> [directory]"
                 .into(),
         ),
     }

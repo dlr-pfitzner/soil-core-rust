@@ -20,6 +20,8 @@ pub enum TransportError {
     UnexpectedEof,
     #[error("connection closed")]
     Closed,
+    #[error("WebSocket protocol error: {0}")]
+    WebSocket(String),
     #[error("connection interrupted in generation {generation}; reconnecting: {reason}")]
     Reconnect { generation: u64, reason: String },
     #[error("connection attempt failed: {0}")]

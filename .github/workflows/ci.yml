@@ -67,6 +67,7 @@ jobs:
       - run: python conformance/subscriptions_live_python.py --rust-binary target/debug/soil-subscription-node --mode all
       - run: python conformance/composition_live_python.py --rust-binary target/debug/soil-composition-node --mode all
       - run: python conformance/udp_interop.py --rust-binary target/debug/soil-storage-node --mode python
+      - run: python conformance/websocket_interop.py --rust-binary target/debug/soil-storage-node
       - run: python conformance/benchmark_compare.py --rust-binary target/debug/soil-benchmark --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
 
   java-interop:
