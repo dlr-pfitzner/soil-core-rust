@@ -15,6 +15,7 @@ import de.dlr.soil.framing.SyncByteLengthFraming;
 import de.dlr.soil.messaging.Message;
 import de.dlr.soil.messaging.MessageConnection;
 import de.dlr.soil.messaging.MessageReceiver;
+import de.dlr.soil.messaging.MessageType;
 import de.dlr.soil.storage.InMemoryStorage;
 import de.dlr.soil.storage.MultiSubscriberStorage;
 import de.dlr.soil.storage.ObservingStorage;
@@ -220,35 +221,48 @@ public final class SoilJavaInterop {
     private static void compositionClient(int port) throws Exception {
         TcpSocketConnection socket = new TcpSocketClient("127.0.0.1", port).connect();
         MessageConnection connection = connect(socket);
-        RemoteObservableStorage remote = new RemoteObservableStorage(
-                connection, false, Duration.ofSeconds(15));
-        CompositionCollector collector = new CompositionCollector();
+        SynchronousStorage backing = new SynchronousStorage();
         try {
+            ObservingStorage local = new ObservingStorage(backing);
+            PeerRouter router = new PeerRouter();
+            HostedObservableStorage hosted = new HostedObservableStorage(local, connection);
+            router.setHosted(hosted);
+            PeerEndpoint endpoint = new PeerEndpoint(connection, router);
+            RemoteObservableStorage remote = new RemoteObservableStorage(
+                    endpoint, false, Duration.ofSeconds(15));
+            connection.setReceiver(router).join();
+            CompositionCollector collector = new CompositionCollector();
             remote.setReceiver(collector).join();
-            runCompositionScenario(remote, collector);
+            runCompositionScenario(remote, local, collector);
         } finally {
             connection.close();
             socket.close();
+            backing.shutdown();
         }
     }
 
     private static void runCompositionScenario(
-            RemoteObservableStorage remote, CompositionCollector collector) throws Exception {
+            RemoteObservableStorage remote, ObservingStorage local, CompositionCollector collector)
+            throws Exception {
         Path ready = Path.of("root", "device", "ready");
         Path response = Path.of("root", "device", "resp");
+        Path askResponse = Path.of("root", "device", "askResp");
         Path seen = Path.of("root", "device", "seen");
         Path storageRoot = Path.of("root", "storage");
         Path storagePath = Path.of("root", "storage", "x");
-        for (Path path : List.of(ready, response, seen, storageRoot)) {
+        for (Path path : List.of(ready, response, askResponse, seen, storageRoot)) {
             remote.subscribe(path, null).join();
         }
         readBarrier(remote, Path.of("root"));
+        local.accept(valueTree(7), Path.of("root", "device", "x")).join();
 
         remote.accept(valueTree(0), Path.of("root", "device", "start")).join();
         collector.expect(ready, 0);
         remote.accept(valueTree(0), Path.of("root", "device", "cmd")).join();
         collector.expect(response, 1);
-        remote.accept(valueTree(9), Path.of("root", "device", "temp")).join();
+        remote.accept(valueTree(0), Path.of("root", "device", "ask")).join();
+        collector.expect(askResponse, 7);
+        local.accept(valueTree(9), Path.of("root", "device", "temp")).join();
         collector.expect(seen, 9);
 
         remote.accept(valueTree(2), storagePath).join();
@@ -462,6 +476,88 @@ public final class SoilJavaInterop {
     }
 
     private record Update(Path path, SampleTree tree) {
+    }
+
+    private static final class PeerRouter implements MessageReceiver {
+        private volatile MessageReceiver hosted;
+        private volatile MessageReceiver remote;
+
+        private void setHosted(MessageReceiver hosted) {
+            this.hosted = hosted;
+        }
+
+        private CompletableFuture<Void> setRemote(MessageReceiver remote) {
+            this.remote = remote;
+            return CompletableFuture.completedFuture(null);
+        }
+
+        private MessageReceiver remote() {
+            return remote;
+        }
+
+        private CompletableFuture<Void> acceptRemote(Message message) {
+            MessageReceiver receiver = remote;
+            return receiver == null
+                    ? CompletableFuture.completedFuture(null)
+                    : receiver.accept(message);
+        }
+
+        @Override
+        public CompletableFuture<Void> accept(Message message) {
+            MessageReceiver receiver = hosted;
+            if (receiver == null) {
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException("hosted receiver is missing"));
+            }
+            if (message.type() == MessageType.DATA) {
+                if (message.id() != null) {
+                    return acceptRemote(message);
+                }
+                return CompletableFuture.allOf(
+                        receiver.accept(message), acceptRemote(message));
+            }
+            return receiver.accept(message);
+        }
+    }
+
+    private static final class PeerEndpoint implements MessageConnection {
+        private final MessageConnection connection;
+        private final PeerRouter router;
+
+        private PeerEndpoint(MessageConnection connection, PeerRouter router) {
+            this.connection = connection;
+            this.router = router;
+        }
+
+        @Override
+        public CompletableFuture<Void> send(Message message) {
+            return connection.send(message);
+        }
+
+        @Override
+        public CompletableFuture<Void> setReceiver(MessageReceiver receiver) {
+            return router.setRemote(receiver);
+        }
+
+        @Override
+        public CompletableFuture<MessageReceiver> getReceiver() {
+            return CompletableFuture.completedFuture(router.remote());
+        }
+
+        @Override
+        public boolean isOpen() {
+            return connection.isOpen();
+        }
+
+        @Override
+        public void onClose(Runnable callback) {
+            connection.onClose(callback);
+        }
+
+        @Override
+        public void close() {
+            connection.close();
+        }
     }
 
     private static final class CompositionCollector implements Receiver {

@@ -180,7 +180,7 @@ The modes `rust-server` and `python-server` run one direction independently. `St
 
 ### Java and Swift composition clients
 
-`composition_live_java.py` and `composition_live_swift.py` connect the pinned reference `RemoteObservableStorage` clients to the Rust-hosted `CompositeComponent`/`StoragePeer`. The shared scenario covers mount accept routing, unfiltered distributor responses, subscriber prefixing, storage echoes, reads, deletion and exactly one `seen` update. Java uses a blocking queue and Swift uses an `NSCondition`; both wait at most 15 seconds for each expected update instead of using fixed sleeps. All listeners bind explicitly to loopback.
+`composition_live_java.py` and `composition_live_swift.py` connect the pinned reference remote and hosted adapters through conformance-only full-duplex peer routers to the Rust-hosted `CompositeComponent`/`StoragePeer`. The shared scenario covers mount accept routing, unfiltered distributor responses, a nested requester read returning `askResp=7`, subscriber prefixing, a device-installed temperature rule with a locally published update, storage echoes, reads, deletion and exactly one `seen` update. Response Data goes only to the remote adapter, requests/deletions/rules go to the hosted adapter, and Data without an ID goes to both, matching `StoragePeer`. Java uses a blocking queue and Swift uses an `NSCondition`; both wait at most 15 seconds for each expected update instead of using fixed sleeps. All listeners bind explicitly to loopback.
 
 ```bash
 cargo build --bin soil-composition-node
@@ -193,7 +193,7 @@ python3 conformance/composition_live_swift.py \
   --configuration debug
 ```
 
-The pinned Java and Swift references do not provide `CompositeComponent` or `StoragePeer`. These suites therefore verify clients against a Rust host, not hosted Java/Swift composition or the Java/Swift requester-provider direction. CI runs both clients against their pinned references.
+The pinned Java and Swift references do not provide `CompositeComponent` or `StoragePeer`. The peer routers exist only in these conformance runners and do not claim additional reference APIs. The suites verify the complete client direction, including requester-provider prefixing, against a Rust host; hosted Java/Swift composition remains open. CI runs both clients against their pinned references.
 
 ## Response and parser hardening
 
