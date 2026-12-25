@@ -178,6 +178,23 @@ python3 conformance/composition_live_python.py \
 
 The modes `rust-server` and `python-server` run one direction independently. `StoragePeer` delivers Data without a request ID to both hosted and remote receivers, retains wire order for non-response messages and lets response Data bypass pending hosted work. This prevents a nested remote read during hosted accept from deadlocking the router. All listeners bind explicitly to loopback.
 
+### Java and Swift composition clients
+
+`composition_live_java.py` and `composition_live_swift.py` connect the pinned reference `RemoteObservableStorage` clients to the Rust-hosted `CompositeComponent`/`StoragePeer`. The shared scenario covers mount accept routing, unfiltered distributor responses, subscriber prefixing, storage echoes, reads, deletion and exactly one `seen` update. Java uses a blocking queue and Swift uses an `NSCondition`; both wait at most 15 seconds for each expected update instead of using fixed sleeps. All listeners bind explicitly to loopback.
+
+```bash
+cargo build --bin soil-composition-node
+python3 conformance/composition_live_java.py \
+  --java-core /path/to/soil-core-java \
+  --rust-binary target/debug/soil-composition-node
+python3 conformance/composition_live_swift.py \
+  --swift-core /path/to/soil-core-swift \
+  --rust-binary target/debug/soil-composition-node \
+  --configuration debug
+```
+
+The pinned Java and Swift references do not provide `CompositeComponent` or `StoragePeer`. These suites therefore verify clients against a Rust host, not hosted Java/Swift composition or the Java/Swift requester-provider direction. CI runs both clients against their pinned references.
+
 ## Response and parser hardening
 
 `crates/soil-core/src/adapters/remote_storage/response_tests.rs` runs response timeout, EOF, transport-error, count, late-chunk and missing-count cases in both sequential and pipelined modes. Incomplete responses remain best-effort successes. A response without a count uses the configured idle timeout, so a later count can still be considered.
@@ -235,4 +252,4 @@ uv tool run ruff check conformance
 
 - Larger cross-language differential fuzz campaigns
 - JSON and Compact JSON vectors
-- Swift interoperability runners
+- Hosted Java/Swift composition and additional Swift interoperability runners

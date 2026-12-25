@@ -20,6 +20,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Python-reference composition and TM/TC scenarios ported to Rust, plus remote-adapter loopback coverage
 - Trait-based `StoragePeer` for full-duplex hosted and remote roles with nested-request deadlock prevention
 - Live Python composition interoperability in both directions across all component roles
+- Rust-hosted composition interoperability with Java and Swift clients for mount routing, distributor/subscriber prefixes and storage reads/deletes
 - Size-aware response splitting, collection and backpressure
 - Response state-machine, parser/framing and response-splitting boundary tests
 - Bounded `cargo-fuzz` smoke jobs for binary decoding, framing and persistent sample files
@@ -37,23 +38,23 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - **Replaceable layers:** the architecture supports them, but Binary/TCP is currently the only complete executable stack proof.
 - **Performance validation:** local Rust and matched Python/Java/Swift/Rust results exist; broader workloads, hardware and cross-direction comparisons are still missing. Swift teardown measurements include the reference socket's 50 ms poll overhead.
 - **Fuzz validation:** fixed-seed smoke runs cover binary decoding, framing and independent single-file/two-segment persistent directories with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
-- **Interoperability:** Python and Java are executable in CI. Python covers bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java covers binary vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects and matched benchmarks; the pinned Java reference has no `FileStorage`. The persistent binary layout has exact Python/Swift vectors. A matched Swift benchmark runs in CI, but no executable Swift interoperability suite exists yet.
+- **Interoperability:** Python, Java and Swift checks are executable in CI. Python covers bidirectional unlimited/segmented file-storage exchange with identical relative segment paths and a hosted restart. Java covers binary vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects, matched benchmarks and a Rust-hosted composition client scenario; the pinned Java reference has no `FileStorage`. The persistent binary layout has exact Python/Swift vectors. Swift runs a matched benchmark and a Rust-hosted composition client scenario. The pinned Java/Swift references have no `CompositeComponent` or `StoragePeer`, so hosted cross-language composition and the Java/Swift requester-provider direction remain open.
 - **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. The size limit is soft across one millisecond. Text/custom formats, alternative naming, multi-process access, multi-segment transactions and power-loss durability are not implemented. Required corrupt segments return errors; unaffected corrupt segments are not read.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots and deletion updates are not added automatically; they are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
-- **Nodes and composition:** generic and typed nodes and the Python mounting, routing and observable-proxy semantics are implemented and tested, including TM/TC flows, remote-adapter loopback, live Python interoperability in both directions and concurrent fan-out barrier tests. Live Java/Swift composition suites remain open.
+- **Nodes and composition:** generic and typed nodes and the Python mounting, routing and observable-proxy semantics are implemented and tested, including TM/TC flows, remote-adapter loopback, live Python interoperability in both directions and concurrent fan-out barrier tests. Rust-hosted Java/Swift client interop covers mount routing, distributor/subscriber prefixes and storage reads/deletes; hosted Java/Swift composition and requester-provider prefixing remain open.
 - **Reconnecting:** the opt-in wrapper supports serialized and pipelined adapters, but sends are asynchronous and retries are at least once rather than exactly once. Subscription and other server-side state must be recreated with `on_open`; it is not restored implicitly. See [the reconnecting guide](reconnecting.md).
 
 ## Not implemented yet
 
 - JSON, Compact JSON and Protobuf encodings
-- Live Java/Swift composition suites
+- Hosted Java/Swift composition suites and Java/Swift requester-provider client coverage
 - Additional transports such as UDP and WebSocket
 - Custom persistent storage formats and alternative directory naming
-- Swift interoperability runners
+- Additional Swift interoperability runners
 - Production hardening, deployment guidance and a stable compatibility release
 
 ## Current practical assessment
 
 The implemented vertical path is suitable for experiments, conformance work and performance comparisons. It should not yet be treated as a complete or stable replacement for the Python, Java or Swift implementations.
 
-The next technical priorities are live Java/Swift composition interoperability, remaining core components and transports, measured persistent-storage optimizations and broader cross-language performance evidence.
+The next technical priorities are hosted Java/Swift composition interoperability and requester-provider client coverage, remaining core components and transports, measured persistent-storage optimizations and broader cross-language performance evidence.
