@@ -5,6 +5,8 @@ use crate::storage::StorageError;
 use crate::{Sample, Timestamp, Value};
 
 pub(crate) const REFERENCE_DATE_SECONDS: f64 = 978_307_200.0;
+pub(crate) const BINARY_SAMPLE_FILE_NAME: &str = "samples.bin";
+pub(crate) const TEXT_SAMPLE_FILE_NAME: &str = "samples.txt";
 const HEADER_LEN: usize = 12;
 
 fn required_timestamp(sample: &Sample) -> Result<Timestamp, StorageError> {
@@ -22,8 +24,36 @@ fn timestamp_from_file_seconds(seconds: f64) -> Result<Timestamp, StorageError> 
         .map_err(|error| StorageError::Codec(error.to_string()))
 }
 
-pub(crate) struct BinarySampleFileFormat {
+pub trait SampleFileFormat: Send + Sync {
+    fn file_name(&self) -> &str;
+
+    fn encode_sample(&self, sample: &Sample) -> Result<Bytes, StorageError>;
+
+    fn encode_samples(&self, samples: &[Sample]) -> Result<Bytes, StorageError> {
+        let mut encoded = BytesMut::new();
+        for sample in samples {
+            encoded.extend_from_slice(&self.encode_sample(sample)?);
+        }
+        Ok(encoded.freeze())
+    }
+
+    fn decode_samples(&self, data: Bytes) -> Result<Vec<Sample>, StorageError>;
+
+    fn roundtrip_sample(&self, sample: &Sample) -> Result<(Sample, Bytes), StorageError> {
+        let encoded = self.encode_sample(sample)?;
+        let mut decoded = self.decode_samples(encoded.clone())?;
+        if decoded.len() != 1 {
+            return Err(StorageError::InvalidData(
+                "encoded sample did not decode to exactly one sample".to_owned(),
+            ));
+        }
+        Ok((decoded.remove(0), encoded))
+    }
+}
+
+pub struct BinarySampleFileFormat {
     encoding: BinaryEncoding,
+    file_name: String,
 }
 
 impl Default for BinarySampleFileFormat {
@@ -33,13 +63,22 @@ impl Default for BinarySampleFileFormat {
 }
 
 impl BinarySampleFileFormat {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
+        Self::with_file_name(BINARY_SAMPLE_FILE_NAME)
+    }
+
+    pub fn with_file_name(file_name: impl Into<String>) -> Self {
         Self {
             encoding: BinaryEncoding::default(),
+            file_name: file_name.into(),
         }
     }
 
-    pub(crate) fn encode_sample(&self, sample: &Sample) -> Result<Bytes, StorageError> {
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
+    pub fn encode_sample(&self, sample: &Sample) -> Result<Bytes, StorageError> {
         let timestamp = required_timestamp(sample)?;
         let value = self
             .encoding
@@ -56,7 +95,7 @@ impl BinarySampleFileFormat {
         Ok(encoded.freeze())
     }
 
-    pub(crate) fn decode_samples(&self, data: Bytes) -> Result<Vec<Sample>, StorageError> {
+    pub fn decode_samples(&self, data: Bytes) -> Result<Vec<Sample>, StorageError> {
         let mut samples = Vec::new();
         let mut index = 0;
         while index < data.len() {
@@ -115,6 +154,24 @@ impl BinarySampleFileFormat {
             ));
         }
         Ok((decoded.remove(0), encoded))
+    }
+}
+
+impl SampleFileFormat for BinarySampleFileFormat {
+    fn file_name(&self) -> &str {
+        BinarySampleFileFormat::file_name(self)
+    }
+
+    fn encode_sample(&self, sample: &Sample) -> Result<Bytes, StorageError> {
+        BinarySampleFileFormat::encode_sample(self, sample)
+    }
+
+    fn decode_samples(&self, data: Bytes) -> Result<Vec<Sample>, StorageError> {
+        BinarySampleFileFormat::decode_samples(self, data)
+    }
+
+    fn roundtrip_sample(&self, sample: &Sample) -> Result<(Sample, Bytes), StorageError> {
+        BinarySampleFileFormat::roundtrip_sample(self, sample)
     }
 }
 

@@ -102,30 +102,49 @@ async def verify_queries(storage, reference):
             raise AssertionError(f"query {index} differs: {actual} != {expected}")
 
 
-async def python_write(directory, maximum_file_size=None):
-    from soil.storage.file import FileStorage
+async def python_write(directory, maximum_file_size=None, format_file_name=None):
+    from soil.storage.file import BinarySampleFileFormat, FileStorage
 
-    storage = FileStorage(directory, maximumFileSize=maximum_file_size)
+    format = (
+        BinarySampleFileFormat(fileName=format_file_name)
+        if format_file_name is not None
+        else None
+    )
+    storage = FileStorage(
+        directory, format=format, maximumFileSize=maximum_file_size
+    )
     await apply_operations(storage)
 
 
-async def verify_python(directory, maximum_file_size=None):
+async def verify_python(directory, maximum_file_size=None, format_file_name=None):
     from soil.storage import InMemoryStorage
-    from soil.storage.file import FileStorage
+    from soil.storage.file import BinarySampleFileFormat, FileStorage
 
     reference = InMemoryStorage()
     try:
         await apply_operations(reference)
-        storage = FileStorage(directory, maximumFileSize=maximum_file_size)
+        format = (
+            BinarySampleFileFormat(fileName=format_file_name)
+            if format_file_name is not None
+            else None
+        )
+        storage = FileStorage(
+            directory, format=format, maximumFileSize=maximum_file_size
+        )
         await verify_queries(storage, reference)
     finally:
         await reference.shutdown()
 
 
-def run_rust(rust_cli, command, directory, maximum_file_size=None):
+def run_rust(
+    rust_cli, command, directory, maximum_file_size=None, format_file_name=None
+):
     command_line = [str(rust_cli), command, str(directory)]
     if maximum_file_size is not None:
         command_line.append(str(maximum_file_size))
+    if format_file_name is not None:
+        assert maximum_file_size is not None
+        command_line.append(format_file_name)
     result = subprocess.run(
         command_line,
         check=False,
@@ -184,6 +203,50 @@ async def main():
         ), python_files
         assert rust_files == python_files, (rust_files, python_files)
         print(f"ok identical segmented files: {len(python_files)} files")
+
+        python_custom = root / "python-custom-format"
+        await python_write(
+            python_custom,
+            maximum_file_size=60,
+            format_file_name="values.data.bin",
+        )
+        run_rust(
+            args.rust_cli,
+            "verify",
+            python_custom,
+            maximum_file_size=60,
+            format_file_name="values.data.bin",
+        )
+        print("ok custom-format Python FileStorage / Rust FileStorage")
+
+        rust_custom = root / "rust-custom-format"
+        run_rust(
+            args.rust_cli,
+            "write",
+            rust_custom,
+            maximum_file_size=60,
+            format_file_name="values.data.bin",
+        )
+        await verify_python(
+            rust_custom,
+            maximum_file_size=60,
+            format_file_name="values.data.bin",
+        )
+        print("ok custom-format Rust FileStorage / Python FileStorage")
+
+        python_custom_files = file_names(python_custom)
+        rust_custom_files = file_names(rust_custom)
+        assert any(
+            Path(name).name.startswith("values.data-")
+            for name in python_custom_files
+        ), python_custom_files
+        assert rust_custom_files == python_custom_files, (
+            rust_custom_files,
+            python_custom_files,
+        )
+        print(
+            f"ok identical custom-format segmented files: {len(python_custom_files)} files"
+        )
 
 
 if __name__ == "__main__":
