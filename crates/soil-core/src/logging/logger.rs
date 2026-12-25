@@ -8,7 +8,7 @@ use crate::{Path, Timestamp, Value};
 
 #[async_trait]
 pub trait Logger: Send + Sync {
-    fn path(&self) -> &Path;
+    fn path(&self) -> Path;
     fn receiver(&self) -> Arc<dyn AsyncReceiver>;
     async fn set_level(&self, level: Option<LogLevel>) -> Result<(), ComponentError>;
     async fn level(&self) -> Result<LogLevel, ComponentError>;

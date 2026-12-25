@@ -59,8 +59,8 @@ impl SimpleLogger {
 
 #[async_trait]
 impl Logger for SimpleLogger {
-    fn path(&self) -> &Path {
-        self.path()
+    fn path(&self) -> Path {
+        self.path().clone()
     }
 
     fn receiver(&self) -> Arc<dyn AsyncReceiver> {

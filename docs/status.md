@@ -20,7 +20,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Hosted and remote observable storage over TCP with response/update demultiplexing
 - Sync/async receiver, provider and storage convenience defaults for values, samples, current trees and deletion
 - Generic and typed receiver, provider and storage node views for Int, Double, String, Data and Path, including node helpers and typed child factories
-- Simple/default receiver logging and hierarchical storage logging with five levels, timestamped string entries, persisted level state, dynamic inheritance and reference-focused tests
+- Simple/default receiver logging and hierarchical storage logging with five levels, timestamped string entries, persisted level state and dynamic inheritance, plus no-op and replaceable optional logger wrappers with reference-focused tests
 - Nodes and composition with mounts, bidirectional path routing, observable proxies, rule history and `resubscribe`
 - Concurrent accept, read, delete and rule-forwarding fan-out with deterministic mount ordering
 - Python-reference composition and TM/TC scenarios ported to Rust, plus remote-adapter loopback coverage
