@@ -95,8 +95,8 @@ impl HierarchicalLogger {
 
 #[async_trait]
 impl Logger for HierarchicalLogger {
-    fn path(&self) -> &Path {
-        self.path()
+    fn path(&self) -> Path {
+        self.path().clone()
     }
 
     fn receiver(&self) -> Arc<dyn AsyncReceiver> {

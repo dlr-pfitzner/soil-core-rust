@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use super::{DEFAULT_LOG_LEVEL, DefaultLogger, HierarchicalLogger, LogLevel, Logger, SimpleLogger};
+use super::{
+    DEFAULT_LOG_LEVEL, DefaultLogger, HierarchicalLogger, LogLevel, Logger, NoLogger,
+    OptionalLogger, SimpleLogger,
+};
 use crate::components::{AsyncProvider, AsyncReceiver, ComponentError, ReceiverNode, StorageNode};
 use crate::storage::{MemoryStorage, Query};
 use crate::{Path, Value};
@@ -126,7 +129,7 @@ async fn simple_children_snapshot_levels_and_support_explicit_overrides() {
         .await
         .unwrap();
     assert_eq!(limited.level().await.unwrap(), LogLevel::Info);
-    assert_eq!(limited.path(), &Path::from(["root", "limited"]));
+    assert_eq!(limited.path(), Path::from(["root", "limited"]));
     assert_eq!(root.current_level(), LogLevel::Error);
     limited.info("visible").await.unwrap();
     limited.debug("hidden").await.unwrap();
@@ -354,5 +357,157 @@ async fn storage_node_loggers_build_the_full_parent_chain() {
     assert_eq!(
         current_value(&storage, Path::from(["raw"])).await,
         Some(Value::String("raw".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn no_logger_stores_levels_but_swallows_every_message() {
+    let logger = NoLogger::default();
+    assert_eq!(logger.current_level(), LogLevel::Warning);
+    assert_eq!(logger.level().await.unwrap(), LogLevel::Warning);
+    assert_eq!(logger.path(), &Path::empty());
+
+    logger.set_level(Some(LogLevel::Info)).await.unwrap();
+    for level in [
+        LogLevel::Trace,
+        LogLevel::Debug,
+        LogLevel::Info,
+        LogLevel::Warning,
+        LogLevel::Error,
+    ] {
+        logger.log(level, "ignored").await.unwrap();
+    }
+    logger.trace("ignored").await.unwrap();
+    logger.error("ignored").await.unwrap();
+    assert_eq!(logger.current_level(), LogLevel::Info);
+    logger
+        .receiver()
+        .accept_value(
+            Value::String("ignored".to_owned()),
+            Path::from(["ignored"]),
+            None,
+        )
+        .await
+        .unwrap();
+
+    logger.set_level(None).await.unwrap();
+    assert_eq!(logger.current_level(), LogLevel::Warning);
+}
+
+#[tokio::test]
+async fn no_logger_children_snapshot_levels_and_are_independent() {
+    let root = NoLogger::new();
+    root.set_level(Some(LogLevel::Debug)).await.unwrap();
+    let child = root.child("sub");
+    assert_eq!(child.current_level(), LogLevel::Debug);
+    assert_eq!(child.path(), &Path::empty());
+
+    child.set_level(Some(LogLevel::Error)).await.unwrap();
+    assert_eq!(child.current_level(), LogLevel::Error);
+    assert_eq!(root.current_level(), LogLevel::Debug);
+
+    let other = Logger::child_with_level(&root, "other", LogLevel::Trace)
+        .await
+        .unwrap();
+    assert_eq!(other.level().await.unwrap(), LogLevel::Trace);
+    assert_eq!(other.path(), Path::empty());
+    assert_eq!(root.current_level(), LogLevel::Debug);
+}
+
+#[tokio::test]
+async fn empty_optional_loggers_are_noops_and_keep_empty_children() {
+    let wrapper = OptionalLogger::default();
+    assert!(wrapper.logger().is_none());
+    assert_eq!(wrapper.level().await.unwrap(), LogLevel::Warning);
+    assert_eq!(wrapper.path(), Path::empty());
+
+    wrapper.set_level(Some(LogLevel::Error)).await.unwrap();
+    wrapper.error("ignored").await.unwrap();
+    assert_eq!(wrapper.level().await.unwrap(), LogLevel::Warning);
+    assert!(wrapper.logger().is_none());
+    wrapper
+        .receiver()
+        .accept_value(
+            Value::String("ignored".to_owned()),
+            Path::from(["ignored"]),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let child = wrapper.child("sub").unwrap();
+    assert_eq!(child.level().await.unwrap(), LogLevel::Warning);
+    assert_eq!(child.path(), Path::empty());
+    let child_with_level = wrapper
+        .child_with_level("sub", LogLevel::Error)
+        .await
+        .unwrap();
+    assert_eq!(child_with_level.level().await.unwrap(), LogLevel::Warning);
+    assert_eq!(child_with_level.path(), Path::empty());
+    assert!(wrapper.logger().is_none());
+}
+
+#[tokio::test]
+async fn optional_loggers_delegate_and_allow_replacing_the_backend() {
+    let storage = Arc::new(MemoryStorage::new());
+    let backend = Arc::new(SimpleLogger::new(
+        storage.clone(),
+        Path::from(["root"]),
+        Some(LogLevel::Info),
+    ));
+    let logger: Arc<dyn Logger> = backend.clone();
+    let wrapper = OptionalLogger::new(Some(logger.clone()));
+    assert!(Arc::ptr_eq(&wrapper.logger().unwrap(), &logger));
+    assert_eq!(wrapper.path(), Path::from(["root"]));
+    let receiver = wrapper.receiver();
+    let expected_receiver: Arc<dyn AsyncReceiver> = storage.clone();
+    assert!(Arc::ptr_eq(&receiver, &expected_receiver));
+
+    wrapper.set_level(Some(LogLevel::Debug)).await.unwrap();
+    assert_eq!(backend.current_level(), LogLevel::Debug);
+    wrapper.info("message").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "info"])).await,
+        Some(Value::String("message".to_owned()))
+    );
+
+    let child = wrapper.child("child").unwrap();
+    assert_eq!(child.path(), Path::from(["root", "child"]));
+    assert_eq!(child.level().await.unwrap(), LogLevel::Debug);
+    child.info("child").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "child", "info"])).await,
+        Some(Value::String("child".to_owned()))
+    );
+    let limited = wrapper
+        .child_with_level("limited", LogLevel::Error)
+        .await
+        .unwrap();
+    assert_eq!(limited.level().await.unwrap(), LogLevel::Error);
+    assert_eq!(backend.current_level(), LogLevel::Debug);
+
+    wrapper.set_logger(None);
+    assert!(wrapper.logger().is_none());
+    assert_eq!(wrapper.level().await.unwrap(), LogLevel::Warning);
+    wrapper.error("dropped").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "error"])).await,
+        None
+    );
+
+    let replacement = Arc::new(SimpleLogger::new(
+        storage.clone(),
+        Path::from(["new"]),
+        Some(LogLevel::Info),
+    ));
+    wrapper.set_logger(Some(replacement));
+    wrapper.info("arrived").await.unwrap();
+    assert_eq!(
+        current_value(&storage, Path::from(["new", "info"])).await,
+        Some(Value::String("arrived".to_owned()))
+    );
+    assert_eq!(
+        current_value(&storage, Path::from(["root", "info"])).await,
+        Some(Value::String("message".to_owned()))
     );
 }
