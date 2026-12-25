@@ -13,6 +13,8 @@ import de.dlr.soil.data.Value;
 import de.dlr.soil.encoding.binary.BinaryEncoding;
 import de.dlr.soil.encoding.protobuf.ProtobufEncoding;
 import de.dlr.soil.framing.SyncByteLengthFraming;
+import de.dlr.soil.interfaces.udp.LoopbackUdp;
+import de.dlr.soil.interfaces.udp.UdpConnection;
 import de.dlr.soil.messaging.Message;
 import de.dlr.soil.messaging.MessageConnection;
 import de.dlr.soil.messaging.MessageReceiver;
@@ -24,6 +26,7 @@ import de.dlr.soil.subscriptions.StorageSubscription;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
@@ -56,6 +59,8 @@ public final class SoilJavaInterop {
         switch (args[0]) {
             case "codec" -> codec();
             case "protobuf-codec" -> protobufCodec();
+            case "udp-client" -> udpClient(Integer.parseInt(args[1]));
+            case "udp-server" -> udpServer();
             case "client" -> client(Integer.parseInt(args[1]), false);
             case "large-client" -> client(Integer.parseInt(args[1]), true);
             case "serve" -> serve(Integer.parseInt(args[1]));
@@ -106,6 +111,41 @@ public final class SoilJavaInterop {
         }
     }
 
+    private static void udpClient(int port) throws Exception {
+        try (DatagramSocket socket = LoopbackUdp.bind()) {
+            InetSocketAddress remoteAddress = new InetSocketAddress("127.0.0.1", port);
+            UdpConnection udp = LoopbackUdp.connect(socket, remoteAddress);
+            Thread receiver = Thread.ofVirtual().start(() -> LoopbackUdp.receiveLoop(socket, udp));
+            MessageConnection connection = udp.apply(new BinaryEncoding());
+            RemoteStorage remote = new RemoteStorage(connection, Duration.ofSeconds(15));
+            try {
+                runUdpClient(remote);
+            } finally {
+                remote.shutdown();
+                connection.close();
+                udp.close();
+                socket.close();
+                receiver.join();
+            }
+        }
+    }
+
+    private static void udpServer() throws Exception {
+        try (DatagramSocket socket = LoopbackUdp.bind()) {
+            int port = ((InetSocketAddress) socket.getLocalSocketAddress()).getPort();
+            System.out.println(port);
+            LoopbackUdp.Frame first = LoopbackUdp.receive(socket);
+            UdpConnection udp = LoopbackUdp.connect(socket, first.remote());
+            MessageConnection connection = udp.apply(new BinaryEncoding());
+            DataMessageSplitter splitter = new DataMessageSplitter(connection);
+            InMemoryStorage storage = new InMemoryStorage();
+            HostedStorage hosted = new HostedStorage(storage, splitter);
+            LoopbackUdp.deliver(udp, first.data());
+            Thread receiver = Thread.ofVirtual().start(() -> LoopbackUdp.receiveLoop(socket, udp));
+            new CountDownLatch(1).await();
+        }
+    }
+
     private static MessageConnection connect(TcpSocketConnection socket) {
         return socket.apply(new SyncByteLengthFraming()).apply(new BinaryEncoding());
     }
@@ -135,6 +175,31 @@ public final class SoilJavaInterop {
         SampleTree second = remote.tree(path, null, null, null, null).join();
         System.out.println(treeJson(first));
         System.out.println(count(second));
+    }
+
+    private static void runUdpClient(RemoteStorage remote) {
+        Path path = Path.of("interop");
+        remote.accept(scenarioTree(), path).join();
+        SampleTree first = readUdpUntil(remote, path, 3);
+        System.out.println(treeJson(first));
+        remote.delete(path, null, null, null, null).join();
+        SampleTree second = readUdpUntil(remote, path, 0);
+        System.out.println(count(second));
+    }
+
+    private static SampleTree readUdpUntil(RemoteStorage remote, Path path, int expected) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        while (true) {
+            SampleTree tree = canonical(remote.tree(path, null, null, null, null).join());
+            int actual = count(tree);
+            if (actual == expected) {
+                return tree;
+            }
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("timed out waiting for " + expected + " samples, got " + actual);
+            }
+            Thread.yield();
+        }
     }
 
     private static void runLargeClient(RemoteStorage remote) {
