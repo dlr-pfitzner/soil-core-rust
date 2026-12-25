@@ -46,7 +46,7 @@ impl HierarchicalLogger {
     }
 
     pub fn receiver(&self) -> Arc<dyn AsyncReceiver> {
-        self.storage()
+        self.node.receiver().receiver()
     }
 
     pub async fn local_level(&self) -> Result<Option<LogLevel>, ComponentError> {
