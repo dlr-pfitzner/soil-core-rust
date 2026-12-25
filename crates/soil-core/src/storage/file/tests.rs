@@ -180,7 +180,7 @@ fn custom_naming_is_used_for_writes_reads_and_deletes() {
 
     let reopened = FileStorage::with_naming(&directory, Arc::new(PrefixedNaming));
     assert_eq!(values(&reopened, &path), vec![Value::Integer(7)]);
-    let default = FileStorage::with_naming(&directory, Arc::new(EscapedFileNaming));
+    let default = FileStorage::with_naming(&directory, Arc::new(EscapedFileNaming::new()));
     assert_eq!(
         default
             .read(&Query::new(Path::from(["root"])))
@@ -1064,7 +1064,7 @@ fn maximum_file_size_must_be_positive() {
         FileStorage::with_maximum_file_size_and_naming(
             temporary.storage_directory(),
             0,
-            Arc::new(EscapedFileNaming),
+            Arc::new(EscapedFileNaming::new()),
         ),
         Err(StorageError::InvalidData(_))
     ));

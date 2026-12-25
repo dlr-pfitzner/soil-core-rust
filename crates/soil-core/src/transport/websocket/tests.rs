@@ -92,8 +92,10 @@ async fn binary_messages_round_trip_with_split_handles() {
         timeout(WAIT, receiver.receive()).await.unwrap().unwrap(),
         Some(expected)
     );
-    drop(sender);
-    drop(receiver);
+    sender.close().await.unwrap();
+    assert!(!sender.is_open());
+    assert!(!receiver.is_open());
+    receiver.close().await.unwrap();
     assert!(
         timeout(WAIT, server.receive())
             .await

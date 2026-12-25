@@ -575,11 +575,17 @@ impl ReconnectingConnection {
     }
 
     pub async fn send(&self, message: Message) -> Result<(), TransportError> {
+        if self.inner.stop_requested.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
         self.inner.enqueue(message, false);
         Ok(())
     }
 
     pub async fn send_response(&self, message: Message) -> Result<(), TransportError> {
+        if self.inner.stop_requested.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
         self.inner.enqueue(message, true);
         Ok(())
     }
@@ -606,6 +612,15 @@ impl MessageConnection for ReconnectingConnection {
     fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::Acquire)
     }
+
+    fn is_open(&self) -> bool {
+        ReconnectingConnection::is_open(self)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.stop();
+        Ok(())
+    }
 }
 
 pub struct ReconnectingSender {
@@ -615,17 +630,32 @@ pub struct ReconnectingSender {
 #[async_trait]
 impl MessageSender for ReconnectingSender {
     async fn send(&mut self, message: &Message) -> Result<(), TransportError> {
+        if self.inner.stop_requested.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
         self.inner.enqueue(message.clone(), false);
         Ok(())
     }
 
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
+        if self.inner.stop_requested.load(Ordering::Acquire) {
+            return Err(TransportError::Closed);
+        }
         self.inner.enqueue(message.clone(), true);
         Ok(())
     }
 
     fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::Acquire)
+    }
+
+    fn is_open(&self) -> bool {
+        self.inner.running.load(Ordering::Acquire) && self.inner.connected.load(Ordering::Acquire)
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.inner.stop();
+        Ok(())
     }
 }
 
@@ -642,6 +672,15 @@ impl MessageReceiver for ReconnectingReceiver {
     fn is_reconnecting(&self) -> bool {
         self.inner.running.load(Ordering::Acquire)
             && !self.inner.stop_requested.load(Ordering::Acquire)
+    }
+
+    fn is_open(&self) -> bool {
+        self.is_reconnecting()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.inner.stop();
+        Ok(())
     }
 }
 

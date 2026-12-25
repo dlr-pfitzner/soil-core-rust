@@ -2,6 +2,7 @@ mod connection;
 mod data_message_splitter;
 mod message;
 mod reconnecting;
+mod splitter;
 
 #[cfg(test)]
 mod reconnecting_tests;
@@ -15,5 +16,6 @@ pub use reconnecting::{
     ConnectionFactory, ConnectionFuture, ReconnectingConfig, ReconnectingConnection,
     ReconnectingReceiver, ReconnectingSender,
 };
+pub use splitter::{DataMessageSplitter, MessageSequence};
 
 pub(crate) use data_message_splitter::plan_response;

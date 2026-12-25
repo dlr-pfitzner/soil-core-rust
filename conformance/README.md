@@ -195,6 +195,19 @@ The file checks demonstrate controlled-restart persistence and Python interopera
 
 The file checks use the default `EscapedFileNaming`; Rust also accepts a custom `Arc<dyn FileNaming>` through `with_naming` and `with_maximum_file_size_and_naming`. A custom strategy must reversibly and canonically map components to safe single path components, and the same strategy is required to reopen its directories. Empty, absolute, parent-relative and separator-containing names are rejected. Custom naming and custom format implementations are covered by Rust unit tests; the Python exchange additionally covers a custom binary file name, standard and compact JSON values in binary sample files and editable JSON-lines text files with their segments. Multi-process mode adds a `.soil.lock` file in the storage root; sequential format exchange remains unchanged, but exact directory comparisons must account for this opt-in lock file and non-cooperating Python/Swift writers must not access the directory concurrently.
 
+## Filesystem current-state interoperability
+
+`filesystem_storage_python.py` compares Python and Rust `FileSystemStorage` in both directions for default plain naming and escaped naming with extension preservation. The scenario covers supported value types, newer and older samples, type changes, deletion, existing text/data files and hidden files. Both sides compare canonical tree dumps, every relative file name, exact file contents and modification-time nanoseconds.
+
+```bash
+cargo build --bin soil-filesystem-storage
+python3 conformance/filesystem_storage_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-cli target/debug/soil-filesystem-storage
+```
+
+Rust intentionally returns invalid content and failed operations as explicit errors instead of applying Python's log-and-continue behavior. The exchange uses valid files and verifies the shared semantics rather than claiming identical error handling.
+
 ## Subscription vectors
 
 `vectors/subscriptions.json` contains eight rule sequences generated with the pinned Python `SubscriptionTree`. They cover depth boundaries, scoped exclusions, depth and path overrides, same-path replacement, exact and subtree clearing, and reduction relative to an update path. `crates/soil-core/tests/subscription_conformance.rs` independently applies the same operations and compares both `is_subscribed` and reduced trees.
@@ -227,6 +240,17 @@ python3 conformance/subscriptions_live_python.py \
   --python-core /path/to/soil-core-python \
   --rust-binary target/debug/soil-subscription-node \
   --mode reconnect
+```
+
+## Standalone observable and data adapters
+
+`standalone_adapters_python.py` runs `HostedObservable`/`RemoteObservable` and `RemoteDataConnection` against their pinned Python counterparts in both directions over the composable TCP layers with standard JSON messages. Observable hosts wait until the subscription is actually installed, then publish matching and nonmatching values; clients must receive exactly the two matching sentinels. Data peers exchange ready updates followed by two messages with the same request ID and count, and verify the merged root/child tree. All listeners bind explicitly to loopback and all waits have bounded timeouts.
+
+```bash
+cargo build --bin soil-standalone-adapter
+python3 conformance/standalone_adapters_python.py \
+  --python-core /path/to/soil-core-python \
+  --rust-binary target/debug/soil-standalone-adapter
 ```
 
 ## Live composition interoperability

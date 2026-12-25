@@ -1,13 +1,14 @@
 mod error;
 mod file;
 mod memory;
-mod node;
+pub(crate) mod node;
 mod query;
 
 pub use error::StorageError;
 pub use file::{
-    BinarySampleFileFormat, EscapedFileNaming, FileDurability, FileNaming, FileStorage,
-    FileStorageConfig, SampleFileFormat, TextSampleFileFormat,
+    BinarySampleFileFormat, EscapedFileNaming, FileDurability, FileExtensions, FileNaming,
+    FileStorage, FileStorageConfig, FileSystemStorage, PlainFileNaming, SampleFileFormat,
+    TextSampleFileFormat,
 };
 pub use memory::{CurrentStateStorage, MemoryStorage, SharedStorage};
 pub use query::Query;

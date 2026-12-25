@@ -188,6 +188,10 @@ impl FrameReader {
         self.writer.is_open()
     }
 
+    pub(super) async fn close(&self) -> Result<(), TransportError> {
+        self.writer.close(1000).await
+    }
+
     pub(super) async fn receive(&mut self) -> Result<Option<Bytes>, TransportError> {
         loop {
             if !self.is_open() {

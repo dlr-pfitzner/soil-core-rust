@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod components;
 pub mod data;
+pub mod debug;
 pub mod encoding;
 pub mod framing;
 pub mod logging;
@@ -10,14 +11,15 @@ pub mod subscriptions;
 pub mod transport;
 
 pub use data::{
-    ConversionError, Path, Sample, SampleTree, SampleTreeConvertible, Timestamp, Value,
+    ConversionError, Path, Sample, SampleTree, SampleTreeConvertible, Timestamp, Tree, Value,
     ValueConvertible, ValueType,
 };
-pub use messaging::{Message, MessageType};
+pub use messaging::{DataMessageSplitter, Message, MessageSequence, MessageType};
 
 pub mod component {
     pub use crate::adapters::{
-        HostedObservableStorage, HostedStorage, RemoteObservableStorage, RemoteStorage, StoragePeer,
+        HostedObservable, HostedObservableStorage, HostedStorage, RemoteDataConnection,
+        RemoteObservable, RemoteObservableStorage, RemoteStorage, StoragePeer,
     };
     pub use crate::components::{
         AsyncDistributor, AsyncObservable, AsyncProvider, AsyncProviderConvertibleExt,
@@ -34,7 +36,7 @@ pub mod component {
 }
 
 pub mod message {
-    pub use crate::messaging::{Message, MessageType};
+    pub use crate::messaging::{DataMessageSplitter, Message, MessageSequence, MessageType};
 }
 
 pub mod path {
@@ -46,7 +48,7 @@ pub mod timestamp {
 }
 
 pub mod tree {
-    pub use crate::data::{Sample, SampleTree};
+    pub use crate::data::{Sample, SampleTree, Tree};
 }
 
 pub mod value {

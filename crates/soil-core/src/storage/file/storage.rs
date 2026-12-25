@@ -454,7 +454,10 @@ fn validate_sample_file_name(name: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn validate_directory_name(name: &str, reserved: &[SegmentFileNames]) -> Result<(), StorageError> {
+pub(crate) fn validate_directory_name(
+    name: &str,
+    reserved: &[SegmentFileNames],
+) -> Result<(), StorageError> {
     if has_unsafe_file_name(name) {
         return Err(StorageError::InvalidData(format!(
             "directory naming returned an unsafe path component {name:?}"

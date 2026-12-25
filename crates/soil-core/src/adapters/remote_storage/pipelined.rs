@@ -1,10 +1,10 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use tokio::sync::{Mutex, Semaphore, oneshot};
 
+use super::super::lifecycle::{Lifecycle, OnCloseCallback};
 use super::receiver;
 use super::receiver::{PendingMap, PendingRequest};
 use crate::adapters::query::apply_query;
@@ -18,7 +18,7 @@ const DEFAULT_MAX_IN_FLIGHT: usize = 64;
 struct Shared {
     sender: Mutex<Box<dyn MessageSender>>,
     pending: PendingMap,
-    closed: Arc<AtomicBool>,
+    lifecycle: Arc<Lifecycle>,
     next_id: StdMutex<i64>,
     request_timeout: Duration,
     idle_timeout: Duration,
@@ -69,26 +69,41 @@ impl PipelinedStorage {
         assert!(max_in_flight > 0, "max_in_flight must be greater than zero");
         let (sender, receiver) = connection.split();
         let pending = Arc::new(Mutex::new(HashMap::new()));
-        let closed = Arc::new(AtomicBool::new(false));
+        let lifecycle = Arc::new(Lifecycle::default());
         let runtime = tokio::runtime::Handle::try_current()
             .expect("PipelinedStorage must be created within a Tokio runtime");
         runtime.spawn(receiver::run(
             receiver,
             pending.clone(),
-            closed.clone(),
+            lifecycle.clone(),
             updates,
         ));
         Self {
             shared: Arc::new(Shared {
                 sender: Mutex::new(sender),
                 pending,
-                closed,
+                lifecycle,
                 next_id: StdMutex::new(1),
                 request_timeout,
                 idle_timeout,
             }),
             in_flight: Arc::new(Semaphore::new(max_in_flight)),
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.shared.lifecycle.is_open()
+    }
+
+    pub fn on_close(&self, callback: Option<OnCloseCallback>) {
+        self.shared.lifecycle.on_close(callback);
+    }
+
+    pub async fn close(&self) -> Result<(), ComponentError> {
+        self.shared.lifecycle.close();
+        receiver::fail_all_closed(&self.shared.pending).await;
+        self.shared.sender.lock().await.close().await?;
+        Ok(())
     }
 
     pub async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
@@ -127,7 +142,7 @@ impl PipelinedStorage {
     }
 
     pub(super) async fn send(&self, message: Message) -> Result<(), ComponentError> {
-        if self.shared.closed.load(Ordering::Acquire) {
+        if !self.shared.lifecycle.is_open() {
             return Err(ComponentError::Closed);
         }
         self.shared.sender.lock().await.send(&message).await?;
@@ -142,7 +157,7 @@ impl PipelinedStorage {
     ) -> Result<(i64, Message), ComponentError> {
         let generation = self.shared.sender.lock().await.generation();
         let mut requests = self.shared.pending.lock().await;
-        if self.shared.closed.load(Ordering::Acquire) {
+        if !self.shared.lifecycle.is_open() {
             return Err(ComponentError::Closed);
         }
         let selected = {

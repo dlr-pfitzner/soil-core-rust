@@ -73,6 +73,10 @@ async fn messages_round_trip_with_split_handles() {
     assert!(!server_connection.is_open());
     server.close().await;
     client.close().await;
+    assert!(!sender.is_open());
+    assert!(!receiver.is_open());
+    sender.close().await.unwrap();
+    receiver.close().await.unwrap();
     assert!(
         timeout(WAIT, receiver.receive())
             .await

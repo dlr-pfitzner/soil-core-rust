@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use super::lifecycle::OnCloseCallback;
 use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
 use crate::messaging::{MessageConnection, SplittableMessageConnection};
 use crate::storage::Query;
@@ -90,6 +91,38 @@ impl RemoteStorage {
                 max_in_flight,
                 Some(updates),
             )),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        match &self.inner {
+            Inner::Sequential(storage) => storage.is_open(),
+            Inner::Pipelined(storage) => storage.is_open(),
+        }
+    }
+
+    pub fn on_close<F>(&self, callback: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.set_on_close(Some(Arc::new(callback)));
+    }
+
+    pub fn clear_on_close(&self) {
+        self.set_on_close(None);
+    }
+
+    fn set_on_close(&self, callback: Option<OnCloseCallback>) {
+        match &self.inner {
+            Inner::Sequential(storage) => storage.on_close(callback),
+            Inner::Pipelined(storage) => storage.on_close(callback),
+        }
+    }
+
+    pub async fn close(&self) -> Result<(), ComponentError> {
+        match &self.inner {
+            Inner::Sequential(storage) => storage.close().await,
+            Inner::Pipelined(storage) => storage.close().await,
         }
     }
 

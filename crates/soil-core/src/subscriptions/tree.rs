@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use crate::data::normalize_name;
 use crate::{Path, SampleTree};
 
 #[derive(Clone, Debug, Default)]
@@ -43,9 +44,16 @@ impl SubscriptionTree {
         reduce_chain(tree, &mut chain)
     }
 
+    pub fn has_rules(&self) -> bool {
+        !self.inclusions.is_empty() || !self.exclusions.is_empty()
+    }
+
+    pub fn number_of_rules(&self) -> usize {
+        self.inclusions.len() + self.exclusions.len()
+    }
+
     pub fn total_number_of_rules(&self) -> usize {
-        self.inclusions.len()
-            + self.exclusions.len()
+        self.number_of_rules()
             + self
                 .children
                 .values()
@@ -53,11 +61,57 @@ impl SubscriptionTree {
                 .sum::<usize>()
     }
 
+    pub fn has_subscription_rules_in_tree(&self) -> bool {
+        self.has_rules()
+            || self
+                .children
+                .values()
+                .any(Self::has_subscription_rules_in_tree)
+    }
+
+    pub fn number_of_nodes(&self) -> usize {
+        1 + self
+            .children
+            .values()
+            .map(Self::number_of_nodes)
+            .sum::<usize>()
+    }
+
+    pub fn delete_all_rules(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn described(&self, indent: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.has_rules() {
+            lines.push("rules".to_owned());
+            for depth in &self.inclusions {
+                lines.push(format!("- include({})", format_depth(*depth)));
+            }
+            for depth in &self.exclusions {
+                lines.push(format!("- exclude({})", format_depth(*depth)));
+            }
+        }
+        if !self.children.is_empty() {
+            lines.push("children".to_owned());
+            for (name, child) in &self.children {
+                lines.push(format!("{indent}{name}"));
+                lines.extend(
+                    child
+                        .described(indent)
+                        .into_iter()
+                        .map(|line| format!("{indent}{indent}{line}")),
+                );
+            }
+        }
+        lines
+    }
+
     pub fn is_empty(&self) -> bool {
         self.inclusions.is_empty() && self.exclusions.is_empty() && self.children.is_empty()
     }
 
-    fn include_depth(&mut self, depth: Option<u64>) {
+    pub fn include_depth(&mut self, depth: Option<u64>) {
         if self.inclusions.contains(&depth) {
             return;
         }
@@ -67,7 +121,7 @@ impl SubscriptionTree {
         insert_sorted(&mut self.inclusions, depth);
     }
 
-    fn exclude_depth(&mut self, depth: Option<u64>) {
+    pub fn exclude_depth(&mut self, depth: Option<u64>) {
         if self.exclusions.contains(&depth) {
             return;
         }
@@ -77,7 +131,7 @@ impl SubscriptionTree {
         insert_sorted(&mut self.exclusions, depth);
     }
 
-    fn delete_rules_depth(&mut self, depth: Option<u64>) {
+    pub fn delete_rules_depth(&mut self, depth: Option<u64>) {
         self.inclusions.clear();
         self.exclusions.clear();
         if depth == Some(0) {
@@ -90,7 +144,28 @@ impl SubscriptionTree {
         });
     }
 
-    fn find_or_create_node(&mut self, path: &Path) -> &mut Self {
+    pub fn child_mut(&mut self, name: &str) -> &mut Self {
+        self.children.entry(normalize_name(name)).or_default()
+    }
+
+    pub fn existing_child(&self, name: &str) -> Option<&Self> {
+        self.children.get(&normalize_name(name))
+    }
+
+    pub fn existing_nodes<'a>(&'a self, path: &Path) -> Vec<&'a Self> {
+        let mut result = vec![self];
+        let mut current = self;
+        for component in path {
+            let Some(child) = current.children.get(component) else {
+                break;
+            };
+            result.push(child);
+            current = child;
+        }
+        result
+    }
+
+    pub fn find_or_create_node(&mut self, path: &Path) -> &mut Self {
         let mut node = self;
         for component in path.iter() {
             node = node.children.entry(component.clone()).or_default();
@@ -98,7 +173,7 @@ impl SubscriptionTree {
         node
     }
 
-    fn existing_node(&self, path: &Path) -> Option<&Self> {
+    pub fn existing_node(&self, path: &Path) -> Option<&Self> {
         let mut node = self;
         for component in path.iter() {
             node = node.children.get(component)?;
@@ -162,6 +237,10 @@ impl SubscriptionTree {
             }),
         }
     }
+}
+
+fn format_depth(depth: Option<u64>) -> String {
+    depth.map_or_else(|| "None".to_owned(), |depth| depth.to_string())
 }
 
 fn applies(rule: Option<u64>, depth: u64) -> bool {

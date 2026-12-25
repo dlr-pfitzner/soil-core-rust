@@ -218,6 +218,14 @@ where
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
         WebSocketMessageConnection::send_response(self, message).await
     }
+
+    fn is_open(&self) -> bool {
+        self.connection.is_open()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.connection.close().await
+    }
 }
 
 impl<E> SplittableMessageConnection for WebSocketMessageConnection<E>
@@ -256,6 +264,14 @@ where
     async fn send_response(&mut self, message: &Message) -> Result<(), TransportError> {
         send_response(&self.writer, &self.encoding, message).await
     }
+
+    fn is_open(&self) -> bool {
+        self.writer.is_open()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.writer.close(1000).await
+    }
 }
 
 struct WebSocketMessageReceiver<E> {
@@ -270,6 +286,14 @@ where
 {
     async fn receive(&mut self) -> Result<Option<Message>, TransportError> {
         receive_message(&mut self.reader, &self.encoding).await
+    }
+
+    fn is_open(&self) -> bool {
+        self.reader.is_open()
+    }
+
+    async fn close(&mut self) -> Result<(), TransportError> {
+        self.reader.close().await
     }
 }
 
