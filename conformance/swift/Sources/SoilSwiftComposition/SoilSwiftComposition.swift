@@ -27,6 +27,80 @@ private struct Update: Sendable {
     let tree: SampleTree
 }
 
+private final class PeerRouter: MessageReceiver, @unchecked Sendable {
+    private let hosted: any MessageReceiver
+    private let lock = NSLock()
+    private var remote: (any MessageReceiver)?
+
+    init(hosted: any MessageReceiver) {
+        self.hosted = hosted
+    }
+
+    func setRemote(_ receiver: (any MessageReceiver)?) -> any Request {
+        lock.withLock {
+            remote = receiver
+        }
+        return CompletedRequest()
+    }
+
+    func remoteReceiver() -> (any MessageReceiver)? {
+        lock.withLock {
+            remote
+        }
+    }
+
+    func accept(message: Message) -> any Request {
+        guard message.type == .data else {
+            return hosted.accept(message: message)
+        }
+        guard message.id == nil else {
+            return remoteReceiver()?.accept(message: message) ?? CompletedRequest()
+        }
+        let hosted = hosted
+        let remote = remoteReceiver()
+        return AsyncRequest {
+            await hosted.accept(message: message).wait()
+            if let remote {
+                await remote.accept(message: message).wait()
+            }
+        }
+    }
+}
+
+private final class PeerEndpoint: MessageConnection, @unchecked Sendable {
+    private let connection: any MessageConnection
+    private let router: PeerRouter
+
+    init(connection: any MessageConnection, router: PeerRouter) {
+        self.connection = connection
+        self.router = router
+    }
+
+    func send(message: Message) -> any Request {
+        connection.send(message: message)
+    }
+
+    func setReceiver(_ receiver: (any MessageReceiver)?) -> any Request {
+        router.setRemote(receiver)
+    }
+
+    func getReceiver() async -> (any MessageReceiver)? {
+        router.remoteReceiver()
+    }
+
+    func isOpen() async -> Bool {
+        await connection.isOpen()
+    }
+
+    func close() -> any Request {
+        connection.close()
+    }
+
+    func onClose(perform block: @escaping @Sendable () -> Void) async {
+        await connection.onClose(perform: block)
+    }
+}
+
 private final class CompositionCollector: Receiver, @unchecked Sendable {
     private let condition = NSCondition()
     private var pending: [Update] = []
@@ -92,23 +166,28 @@ private func valueTree(_ value: Int) -> SampleTree {
 
 private func runScenario(
     _ remote: RemoteObservableStorage,
+    _ local: ObservingStorage,
     _ collector: CompositionCollector
 ) async throws -> [String: Any] {
     let ready: Path = ["root", "device", "ready"]
     let response: Path = ["root", "device", "resp"]
+    let askResponse: Path = ["root", "device", "askResp"]
     let seen: Path = ["root", "device", "seen"]
     let storageRoot: Path = ["root", "storage"]
     let storagePath: Path = ["root", "storage", "x"]
-    for path in [ready, response, seen, storageRoot] {
+    for path in [ready, response, askResponse, seen, storageRoot] {
         await remote.include(path, depth: nil).wait()
     }
     _ = await remote.tree(for: ["root"], from: nil, to: nil, depth: nil, limitPerNode: nil)
+    await local.accept(valueTree(7), for: ["root", "device", "x"]).wait()
 
     await remote.accept(valueTree(0), for: ["root", "device", "start"]).wait()
     try collector.expect(ready, 0)
     await remote.accept(valueTree(0), for: ["root", "device", "cmd"]).wait()
     try collector.expect(response, 1)
-    await remote.accept(valueTree(9), for: ["root", "device", "temp"]).wait()
+    await remote.accept(valueTree(0), for: ["root", "device", "ask"]).wait()
+    try collector.expect(askResponse, 7)
+    await local.accept(valueTree(9), for: ["root", "device", "temp"]).wait()
     try collector.expect(seen, 9)
 
     await remote.accept(valueTree(2), for: storagePath).wait()
@@ -153,15 +232,20 @@ private func run(port: UInt16) async throws {
         framing: SyncByteLengthFraming(),
         encoding: BinaryMessageEncoding()
     )
+    let local = ObservingStorage(wrapping: InMemorySynchronousStorage())
+    let hosted = await HostedObservableStorage(host: local, through: connection)
+    let router = PeerRouter(hosted: hosted)
+    let endpoint = PeerEndpoint(connection: connection, router: router)
     let remote = await RemoteObservableStorage(
-        connection: connection,
+        connection: endpoint,
         requestTimeout: 15,
         idleTimeout: 1
     )
+    await connection.setReceiver(router).wait()
     let collector = CompositionCollector()
     do {
         await remote.setReceiver(collector).wait()
-        let result = try await runScenario(remote, collector)
+        let result = try await runScenario(remote, local, collector)
         let data = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
         print(String(decoding: data, as: UTF8.self))
         await client.close().wait()

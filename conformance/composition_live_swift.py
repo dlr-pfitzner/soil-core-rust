@@ -10,6 +10,7 @@ EXPECTED = {
     "updates": [
         {"path": ["root", "device", "ready"], "values": [0]},
         {"path": ["root", "device", "resp"], "values": [1]},
+        {"path": ["root", "device", "askResp"], "values": [7]},
         {"path": ["root", "device", "seen"], "values": [9]},
         {"path": ["root", "storage", "x"], "values": [2]},
     ],
@@ -43,7 +44,7 @@ def rust_server(rust_binary, runner):
         process.wait(timeout=15)
         if process.returncode != 0:
             raise AssertionError(f"Rust composition server failed: {process_error(process)}")
-        print("ok Rust CompositeComponent / Swift RemoteObservableStorage")
+        print("ok Rust CompositeComponent / Swift conformance peer")
     finally:
         stop_process(process)
 

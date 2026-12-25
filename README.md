@@ -68,7 +68,7 @@ The first vertical slice contains:
 - Python-reference composition and TM/TC scenarios ported to Rust, plus loopback verification of all composition roles through `RemoteObservableStorage`
 - Trait-based `StoragePeer` for full-duplex hosted and remote roles on one connection, with ordered commands and response bypass for nested requests
 - Live Python composition interoperability in both directions, covering mounts, storage routing, distributor/requester/subscriber prefixes, subscriptions, responses and deletion
-- Rust-hosted composition interoperability with Java and Swift `RemoteObservableStorage` clients, covering mount routing, distributor/subscriber prefixes, storage echoes, reads, deletion and duplicate suppression
+- Rust-hosted composition interoperability with Java and Swift conformance peers, covering mount routing, distributor/requester/subscriber prefixes, nested reads, storage echoes, deletion and duplicate suppression
 - 18 binary vectors checked in both directions with Python and through Java/Rust decode/re-encode, six storage operation sequences against memory and unlimited/segmented file backends, and eight subscription rule/reduction cases cross-checked with Python
 - Criterion benchmarks for small messages, large trees, framing, memory/file storage operations, segmented selective reads and end-to-end network workloads
 - A matched Python/Java/Swift/Rust benchmark runner with warmup, repeated measurements and p50/p95/p99 statistics
@@ -84,7 +84,7 @@ Use `ObservableStorage` with `HostedObservableStorage` and `RemoteObservableStor
 
 `StoragePeer` exposes a local component with receiver, provider, storage and observable roles while providing a `RemoteObservableStorage` for the other direction on the same connection. Data without a request ID is delivered to both hosted and remote receivers, as in Python. Non-response messages retain wire order; response Data bypasses pending hosted work so a component can perform a nested remote read without deadlocking the router. The local observable has one receiver per peer, and router state is not preserved across reconnects.
 
-Java and Swift `RemoteObservableStorage` clients are also verified against the Rust-hosted composite for mount routing, distributor/subscriber prefixes and storage reads/deletes. The pinned Java and Swift references do not provide `CompositeComponent` or `StoragePeer`; hosted cross-language composition and the Java/Swift requester-provider direction remain open.
+Java and Swift clients use small conformance-only full-duplex routers around their remote and hosted observable-storage adapters. Against the Rust-hosted composite they cover mount routing, distributor/requester/subscriber prefixes, nested reads and storage reads/deletes. The pinned references do not provide `CompositeComponent` or `StoragePeer`; these routers are test harness code, and hosted cross-language composition remains open.
 
 `ReconnectingConnection` adds opt-in retry/backoff, bounded queues and generation-safe pending requests for serialized and pipelined adapters. Server-side subscriptions must be recreated with `on_open`; retries are at least once and can duplicate a message whose old transmission succeeded before a drop. See [the reconnecting guide](docs/reconnecting.md) for setup and lifecycle semantics.
 
