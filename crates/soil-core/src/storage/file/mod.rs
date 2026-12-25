@@ -1,6 +1,7 @@
 mod config;
 mod format;
 mod naming;
+mod process;
 mod segments;
 mod storage;
 mod text_format;

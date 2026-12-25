@@ -1,5 +1,9 @@
+use std::collections::BTreeSet;
 use std::fs;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
 
@@ -1194,6 +1198,208 @@ fn durability_policies_preserve_append_rollover_rewrite_delete_and_reopen() {
         );
         assert!(!directory.join("root").exists(), "{durability:?}");
     }
+}
+
+const PROCESS_DIRECTORY: &str = "SOIL_TEST_MULTI_PROCESS_DIRECTORY";
+const PROCESS_INDEX: &str = "SOIL_TEST_MULTI_PROCESS_INDEX";
+const PROCESS_WORKERS: i64 = 4;
+const PROCESS_SAMPLES: i64 = 25;
+
+fn multi_process_storage(directory: &std::path::Path) -> FileStorage {
+    FileStorage::with_config(
+        directory,
+        FileStorageConfig::default().with_multi_process(true),
+    )
+    .unwrap()
+}
+
+#[test]
+fn multi_process_is_opt_in() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let path = Path::from(["node"]);
+    let storage = FileStorage::new(&directory);
+    accept_value(&storage, &path, 1, 1.0).unwrap();
+    assert!(!directory.join(".soil.lock").exists());
+
+    let storage = multi_process_storage(&directory);
+    accept_value(&storage, &path, 2, 2.0).unwrap();
+    assert!(directory.join(".soil.lock").is_file());
+}
+
+#[test]
+fn multi_process_reloads_append_state_between_instances() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let first = multi_process_storage(&directory);
+    let second = multi_process_storage(&directory);
+    let path = Path::from(["node"]);
+    accept_value(&first, &path, 1, 1.0).unwrap();
+    accept_value(&second, &path, 100, 100.0).unwrap();
+    accept_value(&first, &path, 50, 50.0).unwrap();
+
+    let data = fs::read(directory.join("node/samples.bin")).unwrap();
+    let samples = BinarySampleFileFormat::new()
+        .decode_samples(data.into())
+        .unwrap();
+    let actual = samples
+        .iter()
+        .map(|sample| match &sample.value {
+            Value::Integer(value) => *value,
+            value => panic!("unexpected value: {value:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(actual, [1, 50, 100]);
+}
+
+#[test]
+fn multi_process_reserves_its_lock_file() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let result = FileStorage::with_config(
+        &directory,
+        FileStorageConfig::default()
+            .with_multi_process(true)
+            .with_format(binary_format_with_name(".soil.lock")),
+    );
+    assert!(matches!(result, Err(StorageError::InvalidData(_))));
+
+    let storage = FileStorage::with_config(
+        &directory,
+        FileStorageConfig::default()
+            .with_multi_process(true)
+            .with_naming(Arc::new(FixedNaming(".soil.lock"))),
+    )
+    .unwrap();
+    assert!(matches!(
+        accept_value(&storage, &Path::from(["node"]), 1, 1.0),
+        Err(StorageError::InvalidData(_))
+    ));
+}
+
+#[test]
+fn multi_process_worker() {
+    let Ok(directory) = std::env::var(PROCESS_DIRECTORY) else {
+        return;
+    };
+    let index = std::env::var(PROCESS_INDEX)
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let storage = FileStorage::with_config(
+        std::path::Path::new(&directory),
+        FileStorageConfig::default()
+            .with_multi_process(true)
+            .with_maximum_file_size(64),
+    )
+    .unwrap();
+    let path = Path::from(["root", "device"]);
+    for sample in 0..PROCESS_SAMPLES {
+        let value = index * PROCESS_SAMPLES + sample;
+        accept_value(&storage, &path, value, 1_700_000_000.0 + value as f64).unwrap();
+        storage
+            .read(&Query::new(path.clone()).with_depth(Some(0)))
+            .unwrap();
+    }
+    for sample in (0..PROCESS_SAMPLES).step_by(10) {
+        let value = index * PROCESS_SAMPLES + sample;
+        let seconds = 1_700_000_000.0 + value as f64;
+        storage
+            .delete(
+                &Query::new(path.clone())
+                    .with_range(Some(time(seconds - 0.5)), Some(time(seconds)))
+                    .with_depth(Some(0)),
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn multi_process_coordinates_real_processes() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let executable = std::env::current_exe().unwrap();
+    let mut children = (0..PROCESS_WORKERS)
+        .map(|index| {
+            Command::new(&executable)
+                .args([
+                    "--exact",
+                    "storage::file::tests::multi_process_worker",
+                    "--nocapture",
+                ])
+                .env(PROCESS_DIRECTORY, &directory)
+                .env(PROCESS_INDEX, index.to_string())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap()
+        })
+        .map(|child| (child, false))
+        .collect::<Vec<_>>();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut completed = 0;
+    while completed < children.len() {
+        for (child, done) in &mut children {
+            if *done {
+                continue;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                *done = true;
+                completed += 1;
+            }
+        }
+        if completed < children.len() && Instant::now() >= deadline {
+            for (child, done) in &mut children {
+                if !*done {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            panic!("multi-process workers did not finish before the deadline");
+        }
+        thread::yield_now();
+    }
+
+    let expected = (0..PROCESS_WORKERS * PROCESS_SAMPLES)
+        .filter(|value| !matches!(value % PROCESS_SAMPLES, 0 | 10 | 20))
+        .collect::<BTreeSet<_>>();
+    let storage = multi_process_storage(&directory);
+    let tree = storage
+        .read(&Query::new(Path::from(["root", "device"])).with_depth(Some(0)))
+        .unwrap();
+    let actual = test_values(&tree).into_iter().collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected);
+    assert_eq!(tree.total_samples(), expected.len());
+
+    let mut segment_count = 0;
+    let mut raw_count = 0;
+    for entry in fs::read_dir(directory.join("root/device")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name != "samples.bin" && !(name.starts_with("samples-") && name.ends_with(".bin")) {
+            continue;
+        }
+        segment_count += 1;
+        let data = fs::read(entry.path()).unwrap();
+        let samples = BinarySampleFileFormat::new()
+            .decode_samples(data.into())
+            .unwrap();
+        raw_count += samples.len();
+        let mut previous = None;
+        for sample in samples {
+            let timestamp = sample.timestamp.unwrap().as_unix_micros();
+            if let Some(previous) = previous {
+                assert!(previous <= timestamp);
+            }
+            previous = Some(timestamp);
+        }
+    }
+    assert!(segment_count > 1);
+    assert_eq!(raw_count, expected.len());
 }
 
 fn accept_value(

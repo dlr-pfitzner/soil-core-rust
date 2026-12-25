@@ -51,3 +51,57 @@ async fn async_storage_and_observable_use_the_persistent_backend() {
         0
     );
 }
+
+#[tokio::test]
+async fn async_multi_process_instances_coordinate() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    let first = FileStorage::with_multi_process(&directory);
+    let second = FileStorage::with_multi_process(&directory);
+    let path = Path::from(["device"]);
+    let (first_result, second_result) = tokio::join!(
+        AsyncReceiver::accept(
+            &first,
+            SampleTree::of_value(Value::Integer(1), Some(time(1.0))),
+            path.clone(),
+        ),
+        AsyncReceiver::accept(
+            &second,
+            SampleTree::of_value(Value::Integer(2), Some(time(2.0))),
+            path.clone(),
+        )
+    );
+    first_result.unwrap();
+    second_result.unwrap();
+    assert_eq!(
+        AsyncProvider::read(&first, Query::new(path.clone()))
+            .await
+            .unwrap()
+            .total_samples(),
+        2
+    );
+
+    let (first_result, second_result) = tokio::join!(
+        AsyncStorage::delete(
+            &first,
+            Query::new(path.clone())
+                .with_range(Some(time(0.5)), Some(time(1.0)))
+                .with_depth(Some(0)),
+        ),
+        AsyncStorage::delete(
+            &second,
+            Query::new(path.clone())
+                .with_range(Some(time(1.5)), Some(time(2.0)))
+                .with_depth(Some(0)),
+        )
+    );
+    first_result.unwrap();
+    second_result.unwrap();
+    assert_eq!(
+        AsyncProvider::read(&second, Query::new(path))
+            .await
+            .unwrap()
+            .total_samples(),
+        0
+    );
+}

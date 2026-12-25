@@ -10,6 +10,7 @@ pub struct FileStorageConfig {
     pub(crate) naming: Arc<dyn FileNaming>,
     pub(crate) durability: FileDurability,
     pub(crate) maximum_file_size: Option<u64>,
+    pub(crate) multi_process: bool,
 }
 
 impl Default for FileStorageConfig {
@@ -19,6 +20,7 @@ impl Default for FileStorageConfig {
             naming: Arc::new(EscapedFileNaming),
             durability: FileDurability::BestEffort,
             maximum_file_size: None,
+            multi_process: false,
         }
     }
 }
@@ -45,6 +47,11 @@ impl FileStorageConfig {
 
     pub fn with_maximum_file_size(mut self, maximum: u64) -> Self {
         self.maximum_file_size = Some(maximum);
+        self
+    }
+
+    pub fn with_multi_process(mut self, enabled: bool) -> Self {
+        self.multi_process = enabled;
         self
     }
 }
