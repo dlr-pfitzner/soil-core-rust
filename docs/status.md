@@ -8,12 +8,13 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - All six message types
 - Binary, standard JSON, Compact JSON and Protobuf message and value encodings
 - Standard and compact JSON value encodings in binary sample files and editable JSON-lines text sample files
-- Sync-byte framing, binary TCP and datagram-preserving UDP
+- Sync-byte framing, binary TCP, datagram-preserving UDP and WebSocket
 - UDP logical connections with bounded buffering, payload limits, generic encodings, split handles and response splitting
+- Dependency-free WebSocket handshake and RFC 6455 framing with generic encodings, split handles, control frames, fragmentation, message limits and response splitting
 - History and current-state memory storage with queries and deletion
 - `FileStorage` with unlimited or size-bounded canonical segments, selective reads, append rollover, segment-aware backfill/splitting/deletion, restart persistence, alternative directory naming and custom sample formats
 - Python/Swift-compatible binary sample files, canonical segment names and default escaped directory names, plus bidirectional Python standard/compact JSON binary-file and text-file exchange
-- Hosted and remote storage over TCP and UDP
+- Hosted and remote storage over TCP, UDP and WebSocket
 - Hierarchical subscriptions and observable storage with per-connection rules
 - Hosted and remote observable storage over TCP with response/update demultiplexing
 - Generic and typed receiver, provider and storage node views for Int, Double, String, Data and Path
@@ -28,7 +29,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Bounded `cargo-fuzz` smoke jobs for binary and Protobuf decoding, framing and persistent sample files
 - Serialized remote storage by default and opt-in bounded request pipelining
 - Opt-in reconnecting connections with retry backoff, bounded/aging queues, explicit lifecycle callbacks and generation-safe pending requests
-- Python binary, standard JSON and Compact JSON vectors, storage, binary/standard-JSON/compact-JSON/text file storage, subscription, live TCP/UDP and same-address reconnect interoperability
+- Python binary, standard JSON and Compact JSON vectors, storage, binary/standard-JSON/compact-JSON/text file storage, subscription, live TCP/UDP/WebSocket and same-address reconnect interoperability
 - Java binary codec and `InMemoryStorage` live TCP/UDP interoperability in both directions, including 6,000-sample split responses over TCP
 - Java Protobuf codec interoperability with 18 byte-identical vectors in both directions
 - Java observable-storage interoperability in both directions, including independent subscribers, rule isolation, response/update demultiplexing and no initial/deletion updates
@@ -38,11 +39,12 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 
 ## Partially implemented
 
-- **Replaceable layers:** Binary/TCP and Binary/UDP are complete executable transport stack proofs. Standard JSON, compact JSON and Protobuf are available as codecs and binary sample-file value encodings; existing TCP adapters still use binary messages, while UDP connections accept generic message encodings.
+- **Replaceable layers:** Binary/TCP, Binary/UDP and WebSocket are complete executable transport stack proofs. Standard JSON, compact JSON and Protobuf are available as codecs and binary sample-file value encodings; existing TCP adapters still use binary messages, while UDP and WebSocket connections accept generic message encodings.
 - **UDP:** datagram boundaries and logical per-remote connections are implemented, but UDP itself does not guarantee lossless delivery, ordering, duplicate suppression or remote close detection. Applications must add reliability where required. Independent Data messages are not split; `send_response` splits to the configured limit, capped at 65,507 bytes for IPv4.
+- **WebSocket:** `ws://` is implemented without TLS, extensions or subprotocols. The default message limit is 1,048,576 bytes and the handshake-header limit is 16 KiB. A default server accepts arbitrary paths; configured path mismatches close after upgrade with 1008. Listener close leaves established connections open. Independent Data messages are not split; `send_response` uses the configured message limit.
 - **Performance validation:** local Rust and matched Python/Java/Swift/Rust results exist; broader workloads, hardware and cross-direction comparisons are still missing. Swift teardown measurements include the reference socket's 50 ms poll overhead.
 - **Fuzz validation:** fixed-seed smoke runs cover binary and Protobuf decoding, framing and independent single-file/two-segment persistent directories with Stable Rust and no sanitizer. They are bounded checks, not exhaustive proof or an ASAN campaign.
-- **Interoperability:** Python, Java and Swift checks are executable in CI. Python covers 18 binary, 18 standard JSON and 18 Compact JSON vectors, bidirectional unlimited/segmented file-storage exchange with identical relative segment paths for binary, custom-name binary, standard/compact JSON binary files and standard/compact text formats, and a hosted restart. Java covers binary and Protobuf vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects, matched benchmarks and a Rust-hosted composition client scenario; the pinned Java reference has no `FileStorage`, and the pinned Python/Swift references have no Protobuf codec. Python and Java also cover bidirectional UDP storage over explicit loopback sockets; the Java harness uses the reference `UdpConnection` with a loopback-bound `DatagramSocket`, not the wildcard-binding `UdpSocket` constructor. The persistent binary layout has exact Python/Swift vectors. Swift runs a matched benchmark and a Rust-hosted composition client scenario. The pinned Java/Swift references have no `CompositeComponent` or `StoragePeer`; conformance-only full-duplex routers cover the client requester-provider direction, while hosted cross-language composition remains open.
+- **Interoperability:** Python, Java and Swift checks are executable in CI. Python covers 18 binary, 18 standard JSON and 18 Compact JSON vectors, bidirectional unlimited/segmented file-storage exchange with identical relative segment paths for binary, custom-name binary, standard/compact JSON binary files and standard/compact text formats, and a hosted restart. Java covers binary and Protobuf vectors, `InMemoryStorage` and observable storage over TCP in both directions, independent subscribers, same-port host-generation reconnects, matched benchmarks and a Rust-hosted composition client scenario; the pinned Java reference has no `FileStorage`, and the pinned Python/Swift references have no Protobuf codec. Python and Java also cover bidirectional UDP storage over explicit loopback sockets; the Java harness uses the reference `UdpConnection` with a loopback-bound `DatagramSocket`, not the wildcard-binding `UdpSocket` constructor. Python additionally covers bidirectional WebSocket storage with standard JSON messages over explicit loopback sockets. The persistent binary layout has exact Python/Swift vectors. Swift runs a matched benchmark and a Rust-hosted composition client scenario. The pinned Java/Swift references have no `CompositeComponent` or `StoragePeer`; conformance-only full-duplex routers cover the client requester-provider direction, while hosted cross-language composition remains open.
 - **Persistent storage:** `FileStorage::new` remains unbounded, while `with_maximum_file_size` enables canonical segments, selective reads, rollover, backfill splitting and segment-aware deletion with the default escaped naming. `FileNaming` supports alternative reversible directory naming, and `SampleFileFormat` supports custom sample encodings and file names. `FileStorageConfig` combines format, naming, durability and size limit. `FileDurability` offers unchanged `BestEffort` behavior plus opt-in file and directory sync policies. The size limit is soft across one millisecond. Binary sample files accept custom `Arc<dyn ValueEncoding>` implementations, and `TextSampleFileFormat` provides editable JSON lines with strict single-line UTF-8 validation. Multi-process access, multi-node/multi-segment transactions and comprehensive power-loss guarantees remain open. Required corrupt segments return errors; unaffected corrupt segments are not read.
 - **Subscriptions:** inclusion, exclusion, depth, clearing, trimming, echoes and multiple clients are implemented. Initial snapshots and deletion updates are not added automatically; they are not part of the current subscription specification. A slow hosted client is disconnected when its bounded queue overflows.
 - **Nodes and composition:** generic and typed nodes and the Python mounting, routing and observable-proxy semantics are implemented and tested, including TM/TC flows, remote-adapter loopback, live Python interoperability in both directions and concurrent fan-out barrier tests. Rust-hosted Java/Swift client interop covers mount routing, distributor/requester/subscriber prefixes, nested reads and storage reads/deletes through conformance-only peer routers; hosted Java/Swift composition remains open.
@@ -51,7 +53,6 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 ## Not implemented yet
 
 - Hosted Java/Swift composition suites
-- Additional transports such as WebSocket
 - Additional Swift interoperability runners
 - Production hardening, deployment guidance and a stable compatibility release
 
@@ -59,4 +60,4 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 
 The implemented vertical path is suitable for experiments, conformance work and performance comparisons. It should not yet be treated as a complete or stable replacement for the Python, Java or Swift implementations.
 
-The next technical priorities are hosted Java/Swift composition interoperability, remaining core components and transports, measured persistent-storage optimizations and broader cross-language performance evidence.
+The next technical priorities are hosted Java/Swift composition interoperability, remaining core components, measured persistent-storage optimizations and broader cross-language performance evidence.
