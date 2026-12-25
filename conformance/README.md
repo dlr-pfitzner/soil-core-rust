@@ -128,7 +128,7 @@ python3 conformance/file_storage_live_python.py \
   --rust-binary target/debug/soil-storage-node
 ```
 
-The file checks demonstrate controlled-restart persistence and Python interoperability, not power-loss durability, multi-segment transactions or multi-process access. Text/custom formats and alternative directory naming remain open.
+The file checks demonstrate controlled-restart persistence and Python interoperability. Durability tests exercise append, rollover, rewrite, delete and reopen for every policy, but are not crash or power-loss proof and do not provide multi-segment transactions or multi-process access. Text/custom formats and alternative directory naming remain open.
 
 ## Subscription vectors
 

@@ -22,7 +22,7 @@ Criterion output is written under `target/criterion` and is not committed.
 | `binary` | 40 children with 25 nested samples each | Bulk encoding and decoding for one large device |
 | `framing` | 128 frames with 64, 1,024 or 65,535 bytes each | Small-frame overhead and large-buffer throughput |
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
-| `file_storage` | Single-file and 256-byte segmented batch/single append, full/selective queries and backfill with 1,000 samples | File encoding, segment overhead, selective I/O and rewrite costs |
+| `file_storage` | Single-file and 256-byte segmented batch/single append, full/selective queries and backfill with 1,000 samples, plus append/backfill durability-policy comparisons | File encoding, segment overhead, selective I/O, rewrite costs and opt-in sync overhead |
 | `file_storage_baseline` | Unlimited, 4 KiB, 64 KiB and 1 MiB limits with 10,000-sample histories and 100 devices | Repeatable baseline for realistic segment sizes, selective I/O, write amplification and many-device appends |
 | `file_storage_scaling` | Cold and warm appends of one sample to 100, 1,000 and 10,000 devices | Device-count scaling, append-cache effects and global lookup bottlenecks |
 | `network` | 100 small devices, sequential vs. pipelined reads, one 6,000-sample device and mixed traffic | End-to-end TCP latency, request pipelining, response splitting and mixed-load progress |
@@ -94,6 +94,23 @@ The segmented cases use a 256-byte soft limit and timestamps one millisecond apa
 | Backfill one sample | 1.3488 ms | 2.2642 ms |
 
 The selective segmented read takes about one fifth of the segmented full-read time in this layout, and backfill avoids rewriting all 1,000 samples. The same small-limit layout makes batch append and full reads substantially more expensive because of file creation, directory and per-file decoding overhead. Segmentation is therefore a workload-dependent trade-off, not a universal speedup; larger realistic limits and longer controlled runs remain performance-work items.
+
+### Durability policy sanity check
+
+Environment: Rust 1.100.1, Linux 6.18.62 x86_64, five Intel Xeon Platinum 8581C CPUs at 2.30 GHz, Criterion 0.5.1 and the optimized bench profile. The command used one second of warmup, one second of measurement and ten samples per workload:
+
+```bash
+cargo bench -p soil-core --bench file_storage -- durability_ --warm-up-time 1 --measurement-time 1 --sample-size 10
+```
+
+Setup and temporary directory cleanup are returned outside the timed routine. Central estimates were:
+
+| Workload | `BestEffort` | `SyncFiles` | `SyncFilesAndDirectories` |
+| --- | ---: | ---: | ---: |
+| Append one sample to 999 existing samples | 445.53 µs | 1.7236 ms | 1.5836 ms |
+| Backfill one sample and rewrite 1,000 samples | 1.5569 ms | 2.9437 ms | 6.2192 ms |
+
+These are preliminary single-environment values with recorded outliers, not statistically robust production guidance. The two sync append results do not support a reliable ranking between file-only and file-plus-directory syncing. The backfill case shows the additional cost of directory synchronization more clearly. `BestEffort` retains the previous default behavior; these measurements are not crash or power-loss tests.
 
 ### Realistic file-storage baseline
 

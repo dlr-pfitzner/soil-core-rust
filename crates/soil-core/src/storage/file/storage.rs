@@ -23,6 +23,24 @@ use crate::{Path, Sample, SampleTree, Timestamp};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FileDurability {
+    #[default]
+    BestEffort,
+    SyncFiles,
+    SyncFilesAndDirectories,
+}
+
+impl FileDurability {
+    fn syncs_files(self) -> bool {
+        matches!(self, Self::SyncFiles | Self::SyncFilesAndDirectories)
+    }
+
+    fn syncs_directories(self) -> bool {
+        matches!(self, Self::SyncFilesAndDirectories)
+    }
+}
+
 #[derive(Clone)]
 pub struct FileStorage {
     inner: Arc<Inner>,
@@ -38,6 +56,7 @@ struct Inner {
 #[derive(Default)]
 struct State {
     append: BTreeMap<PathBuf, AppendState>,
+    durability: FileDurability,
 }
 
 #[derive(Clone)]
@@ -61,34 +80,55 @@ impl AppendState {
 
 impl FileStorage {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
-        Self::with_optional_maximum_file_size(directory, None)
+        Self::with_optional_maximum_file_size_and_durability(
+            directory,
+            None,
+            FileDurability::BestEffort,
+        )
+    }
+
+    pub fn with_durability(directory: impl Into<PathBuf>, durability: FileDurability) -> Self {
+        Self::with_optional_maximum_file_size_and_durability(directory, None, durability)
     }
 
     pub fn with_maximum_file_size(
         directory: impl Into<PathBuf>,
         maximum: u64,
     ) -> Result<Self, StorageError> {
+        Self::with_maximum_file_size_and_durability(directory, maximum, FileDurability::BestEffort)
+    }
+
+    pub fn with_maximum_file_size_and_durability(
+        directory: impl Into<PathBuf>,
+        maximum: u64,
+        durability: FileDurability,
+    ) -> Result<Self, StorageError> {
         if maximum == 0 {
             return Err(StorageError::InvalidData(
                 "maximum file size must be greater than zero".to_owned(),
             ));
         }
-        Ok(Self::with_optional_maximum_file_size(
+        Ok(Self::with_optional_maximum_file_size_and_durability(
             directory,
             Some(maximum),
+            durability,
         ))
     }
 
-    fn with_optional_maximum_file_size(
+    fn with_optional_maximum_file_size_and_durability(
         directory: impl Into<PathBuf>,
         maximum_file_size: Option<u64>,
+        durability: FileDurability,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 directory: directory.into(),
                 format: BinarySampleFileFormat::new(),
                 maximum_file_size,
-                state: Mutex::new(State::default()),
+                state: Mutex::new(State {
+                    durability,
+                    ..State::default()
+                }),
             }),
         }
     }
@@ -142,7 +182,7 @@ impl FileStorage {
             query,
             query.depth,
         )?;
-        prune_empty_ancestors(&directory, &root)
+        prune_empty_ancestors(&directory, &root, state.durability)
     }
 }
 
@@ -337,14 +377,14 @@ fn append_encoded(
             })
         });
         if rollover {
-            append_data(directory, &mut append, &pending)?;
+            append_data(directory, &mut append, &pending, state.durability)?;
             pending.clear();
             append = AppendState::new(Segment::new(directory, Some(key)));
         }
         pending.extend_from_slice(data);
         append.newest = Some(timestamp);
     }
-    append_data(directory, &mut append, &pending)?;
+    append_data(directory, &mut append, &pending, state.durability)?;
     state.append.insert(directory.to_path_buf(), append);
     Ok(())
 }
@@ -353,6 +393,7 @@ fn append_data(
     directory: &FilePath,
     append: &mut AppendState,
     data: &[u8],
+    durability: FileDurability,
 ) -> Result<(), StorageError> {
     if data.is_empty() {
         return Ok(());
@@ -360,9 +401,12 @@ fn append_data(
     if append.file_exists {
         let mut file = OpenOptions::new().append(true).open(&append.segment.path)?;
         file.write_all(data)?;
+        if durability.syncs_files() {
+            file.sync_all()?;
+        }
     } else {
-        fs::create_dir_all(directory)?;
-        atomic_write(&append.segment.path, data)?;
+        create_directories(directory, durability)?;
+        atomic_write(&append.segment.path, data, durability)?;
         append.file_exists = true;
     }
     append.file_size += data.len() as u64;
@@ -431,11 +475,7 @@ fn write_segment(
     state.append.remove(directory);
     let result = (|| {
         if samples.is_empty() {
-            match fs::remove_file(&segment.path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            remove_file(&segment.path, state.durability)?;
             return Ok(());
         }
         let encoded = samples
@@ -469,14 +509,18 @@ fn write_segment(
                 .ok_or_else(|| StorageError::InvalidData("segment chunk is missing".to_owned()))?;
             content.extend_from_slice(data);
         }
-        fs::create_dir_all(directory)?;
+        create_directories(directory, state.durability)?;
         for (key, content) in chunks.iter().skip(1) {
-            atomic_write(&Segment::new(directory, *key).path, content)?;
+            atomic_write(
+                &Segment::new(directory, *key).path,
+                content,
+                state.durability,
+            )?;
         }
         let (_, content) = chunks
             .first()
             .ok_or_else(|| StorageError::InvalidData("segment chunk is missing".to_owned()))?;
-        atomic_write(&segment.path, content)?;
+        atomic_write(&segment.path, content, state.durability)?;
         Ok(())
     })();
     state.append.remove(directory);
@@ -615,7 +659,7 @@ fn delete_tree(
     let child_depth = depth.map(|depth| depth - 1);
     for (_, child) in child_directories(directory)? {
         delete_tree(&child, format, maximum_file_size, state, query, child_depth)?;
-        remove_if_empty(&child)?;
+        remove_if_empty(&child, state.durability)?;
     }
     Ok(())
 }
@@ -633,11 +677,7 @@ fn delete_samples(
     for (index, segment) in segments.iter().enumerate() {
         let bounds = bounds(&segments, index);
         if interval.covers(bounds) {
-            match fs::remove_file(&segment.path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
+            remove_file(&segment.path, state.durability)?;
         } else if interval.overlaps(bounds) {
             let mut content = read_segment(&segment.path, format)?;
             let previous = content.samples.len();
@@ -699,10 +739,14 @@ fn delete_first_samples(
     Ok(())
 }
 
-fn prune_empty_ancestors(directory: &FilePath, root: &FilePath) -> Result<(), StorageError> {
+fn prune_empty_ancestors(
+    directory: &FilePath,
+    root: &FilePath,
+    durability: FileDurability,
+) -> Result<(), StorageError> {
     let mut current = directory.to_path_buf();
     while current != root {
-        if !remove_if_empty(&current)? {
+        if !remove_if_empty(&current, durability)? {
             break;
         }
         let Some(parent) = current.parent() else {
@@ -713,7 +757,7 @@ fn prune_empty_ancestors(directory: &FilePath, root: &FilePath) -> Result<(), St
     Ok(())
 }
 
-fn remove_if_empty(directory: &FilePath) -> Result<bool, StorageError> {
+fn remove_if_empty(directory: &FilePath, durability: FileDurability) -> Result<bool, StorageError> {
     let mut entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -723,18 +767,75 @@ fn remove_if_empty(directory: &FilePath) -> Result<bool, StorageError> {
         return Ok(false);
     }
     match fs::remove_dir(directory) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            if durability.syncs_directories() {
+                sync_directory(parent_directory(directory))?;
+            }
+            Ok(true)
+        }
         Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(false),
         Err(error) => Err(error.into()),
     }
 }
 
-fn atomic_write(path: &FilePath, data: &[u8]) -> Result<(), StorageError> {
-    let parent = path
-        .parent()
+fn parent_directory(path: &FilePath) -> &FilePath {
+    path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| FilePath::new("."));
-    fs::create_dir_all(parent)?;
+        .unwrap_or_else(|| FilePath::new("."))
+}
+
+fn sync_directory(path: &FilePath) -> Result<(), StorageError> {
+    fs::File::open(path)?.sync_all()?;
+    Ok(())
+}
+
+fn sync_directory_chain(path: &FilePath) -> Result<(), StorageError> {
+    let mut directories = vec![path];
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if parent.as_os_str().is_empty() {
+            if current != FilePath::new(".") {
+                directories.push(FilePath::new("."));
+            }
+            break;
+        }
+        directories.push(parent);
+        current = parent;
+    }
+    for directory in directories.into_iter().rev() {
+        sync_directory(directory)?;
+    }
+    Ok(())
+}
+
+fn create_directories(path: &FilePath, durability: FileDurability) -> Result<(), StorageError> {
+    fs::create_dir_all(path)?;
+    if durability.syncs_directories() {
+        sync_directory_chain(path)?;
+    }
+    Ok(())
+}
+
+fn remove_file(path: &FilePath, durability: FileDurability) -> Result<(), StorageError> {
+    match fs::remove_file(path) {
+        Ok(()) => {
+            if durability.syncs_directories() {
+                sync_directory(parent_directory(path))?;
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn atomic_write(
+    path: &FilePath,
+    data: &[u8],
+    durability: FileDurability,
+) -> Result<(), StorageError> {
+    let parent = parent_directory(path);
+    create_directories(parent, durability)?;
     let file_name = path
         .file_name()
         .ok_or_else(|| StorageError::InvalidData("sample file path has no file name".to_owned()))?
@@ -751,12 +852,21 @@ fn atomic_write(path: &FilePath, data: &[u8]) -> Result<(), StorageError> {
         .open(&temporary)?;
     let result = (|| {
         file.write_all(data)?;
+        if durability.syncs_files() {
+            file.sync_all()?;
+        }
+        if durability.syncs_directories() {
+            sync_directory(parent)?;
+        }
         drop(file);
         fs::rename(&temporary, path)?;
+        if durability.syncs_directories() {
+            sync_directory(parent)?;
+        }
         Ok(())
     })();
     if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = remove_file(&temporary, durability);
     }
     result
 }

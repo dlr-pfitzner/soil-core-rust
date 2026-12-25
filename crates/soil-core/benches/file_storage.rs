@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
 use soil_core::components::Provider;
-use soil_core::storage::{FileStorage, Query};
+use soil_core::storage::{FileDurability, FileStorage, Query};
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 
 const BASE_MICROS: i64 = 1_700_000_000_000_000;
@@ -68,7 +68,12 @@ fn empty_storage() -> (TestDirectory, FileStorage) {
 }
 
 fn filled_storage(count: i64) -> (TestDirectory, FileStorage) {
-    let (temporary, storage) = empty_storage();
+    filled_durable_storage(count, FileDurability::BestEffort)
+}
+
+fn filled_durable_storage(count: i64, durability: FileDurability) -> (TestDirectory, FileStorage) {
+    let temporary = TestDirectory::new();
+    let storage = FileStorage::with_durability(temporary.0.join("data"), durability);
     storage
         .accept_at(
             &sample_tree(0, count),
@@ -128,6 +133,24 @@ fn benchmark(criterion: &mut Criterion) {
             BatchSize::SmallInput,
         )
     });
+    for (name, durability) in [
+        ("best_effort", FileDurability::BestEffort),
+        ("sync_files", FileDurability::SyncFiles),
+        ("sync_directories", FileDurability::SyncFilesAndDirectories),
+    ] {
+        group.bench_function(format!("durability_{name}_append_1"), |bencher| {
+            bencher.iter_batched(
+                || filled_durable_storage(999, durability),
+                |(temporary, storage)| {
+                    storage
+                        .accept_at(black_box(&append), black_box(&path), now)
+                        .unwrap();
+                    black_box((temporary, storage))
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
     let query = Query::new(path.clone());
     group.bench_function("query_all_1000", |bencher| {
         bencher.iter_batched(
@@ -155,6 +178,24 @@ fn benchmark(criterion: &mut Criterion) {
             BatchSize::SmallInput,
         )
     });
+    for (name, durability) in [
+        ("best_effort", FileDurability::BestEffort),
+        ("sync_files", FileDurability::SyncFiles),
+        ("sync_directories", FileDurability::SyncFilesAndDirectories),
+    ] {
+        group.bench_function(format!("durability_{name}_backfill_1000"), |bencher| {
+            bencher.iter_batched(
+                || filled_durable_storage(1000, durability),
+                |(temporary, storage)| {
+                    storage
+                        .accept_at(black_box(&backfill), black_box(&path), now)
+                        .unwrap();
+                    black_box((temporary, storage))
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
     let segmented_batch = segmented_sample_tree(0, 1000);
     group.bench_function("segmented_batch_append_1000", |bencher| {
         bencher.iter_batched(
