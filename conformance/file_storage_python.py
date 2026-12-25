@@ -103,7 +103,7 @@ async def verify_queries(storage, reference):
 
 
 def sample_format(format_file_name, format_kind):
-    from soil.encoding.json import JsonEncoding
+    from soil.encoding.json import CompactJsonEncoding, JsonEncoding
     from soil.storage.file import BinarySampleFileFormat, TextSampleFileFormat
 
     if format_kind == "binary":
@@ -117,9 +117,19 @@ def sample_format(format_file_name, format_kind):
             valueEncoding=JsonEncoding(),
             fileName=format_file_name or "samples.bin",
         )
+    if format_kind == "binary-compact-json":
+        return BinarySampleFileFormat(
+            valueEncoding=CompactJsonEncoding(),
+            fileName=format_file_name or "samples.bin",
+        )
     if format_kind == "text":
         return TextSampleFileFormat(
             valueEncoding=JsonEncoding(),
+            fileName=format_file_name or "samples.txt",
+        )
+    if format_kind == "compact-text":
+        return TextSampleFileFormat(
+            valueEncoding=CompactJsonEncoding(),
             fileName=format_file_name or "samples.txt",
         )
     raise ValueError(f"unknown sample format {format_kind}")
@@ -333,6 +343,20 @@ async def main():
             "text",
             "samples.txt",
             "text",
+        )
+        await verify_format_exchange(
+            root,
+            args.rust_cli,
+            "binary-compact-json",
+            "samples.bin",
+            "binary-compact-json",
+        )
+        await verify_format_exchange(
+            root,
+            args.rust_cli,
+            "compact-text",
+            "samples.txt",
+            "compact-text",
         )
 
 

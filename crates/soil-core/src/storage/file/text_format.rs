@@ -130,7 +130,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::TextSampleFileFormat;
-    use crate::encoding::BinaryEncoding;
+    use crate::encoding::{BinaryEncoding, CompactJsonEncoding};
     use crate::storage::SampleFileFormat;
     use crate::{Path, Sample, Timestamp, Value};
 
@@ -238,6 +238,23 @@ mod tests {
             format
                 .encode_sample(&Sample::new(Value::Integer(5), None))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn compact_json_uses_numeric_value_tags() {
+        let format =
+            TextSampleFileFormat::with_value_encoding(Arc::new(CompactJsonEncoding::new()));
+        let encoded = format
+            .encode_sample(&Sample::new(
+                Value::Integer(5),
+                Some(time(1_764_240_000.25)),
+            ))
+            .unwrap();
+        assert_eq!(encoded, Bytes::from_static(b"1764240000.25 [1,5]\n"));
+        assert_eq!(
+            format.decode_samples(encoded).unwrap(),
+            vec![Sample::new(Value::Integer(5), Some(time(1_764_240_000.25)),)]
         );
     }
 

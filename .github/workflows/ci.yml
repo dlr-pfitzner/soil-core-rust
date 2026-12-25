@@ -56,6 +56,7 @@ jobs:
       - run: cargo build --bin soil-codec --bin soil-storage-node --bin soil-subscription-node --bin soil-composition-node --bin soil-benchmark --bin soil-file-storage
       - run: python conformance/python_reference.py --vectors conformance/vectors/binary.json --rust-cli target/debug/soil-codec
       - run: python conformance/python_reference.py --vectors conformance/vectors/json.json --rust-cli target/debug/soil-codec
+      - run: python conformance/python_reference.py --vectors conformance/vectors/compact-json.json --rust-cli target/debug/soil-codec
       - run: python conformance/storage_python_reference.py --vectors conformance/vectors/storage.json --check
       - run: python conformance/file_storage_python.py --rust-cli target/debug/soil-file-storage
       - run: python conformance/subscription_python_reference.py --vectors conformance/vectors/subscriptions.json --check

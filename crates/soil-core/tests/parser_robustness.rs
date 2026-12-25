@@ -1,7 +1,7 @@
 use std::panic::catch_unwind;
 
 use bytes::Bytes;
-use soil_core::encoding::{BinaryEncoding, JsonEncoding, MessageEncoding};
+use soil_core::encoding::{BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding};
 use soil_core::framing::SyncByteLengthFraming;
 use soil_core::{Message, Path, SampleTree, Timestamp, Value};
 
@@ -26,6 +26,9 @@ fn assert_no_panic(data: &[u8]) {
         let encoding = JsonEncoding::new();
         let _ = encoding.decode(Bytes::copy_from_slice(data));
         let _ = encoding.decode_value(Bytes::copy_from_slice(data));
+        let compact = CompactJsonEncoding::new();
+        let _ = compact.decode(Bytes::copy_from_slice(data));
+        let _ = compact.decode_value(Bytes::copy_from_slice(data));
     });
     assert!(json.is_ok(), "JSON decoder panicked for {data:02x?}");
 

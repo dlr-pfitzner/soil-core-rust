@@ -13,6 +13,8 @@ use crate::messaging::{Message, MessageType};
 use crate::{Path, Sample, SampleTree, Timestamp, Value, ValueType};
 
 #[cfg(test)]
+mod compact_tests;
+#[cfg(test)]
 mod tests;
 
 const MAX_NESTING: usize = 128;
@@ -108,8 +110,69 @@ fn parse_raw(raw: &str, depth: usize) -> Result<JsonValue, DecodeError> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct JsonKeys {
+    message: &'static str,
+    value_type: &'static str,
+    path: &'static str,
+    count: &'static str,
+    depth: &'static str,
+    time: &'static str,
+    end: &'static str,
+    id: &'static str,
+    samples: &'static str,
+    children: &'static str,
+    value: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct JsonFormat {
+    keys: &'static JsonKeys,
+    numeric_types: bool,
+}
+
+static STANDARD_KEYS: JsonKeys = JsonKeys {
+    message: "message",
+    value_type: "type",
+    path: "path",
+    count: "count",
+    depth: "depth",
+    time: "time",
+    end: "end",
+    id: "id",
+    samples: "samples",
+    children: "children",
+    value: "value",
+};
+
+static COMPACT_KEYS: JsonKeys = JsonKeys {
+    message: "m",
+    value_type: "h",
+    path: "p",
+    count: "c",
+    depth: "d",
+    time: "t",
+    end: "e",
+    id: "i",
+    samples: "s",
+    children: "n",
+    value: "v",
+};
+
+const STANDARD: JsonFormat = JsonFormat {
+    keys: &STANDARD_KEYS,
+    numeric_types: false,
+};
+const COMPACT: JsonFormat = JsonFormat {
+    keys: &COMPACT_KEYS,
+    numeric_types: true,
+};
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JsonEncoding;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompactJsonEncoding;
 
 impl JsonEncoding {
     pub fn new() -> Self {
@@ -117,26 +180,15 @@ impl JsonEncoding {
     }
 
     pub fn encode_value(&self, value: &Value) -> Result<Bytes, EncodeError> {
-        let content = encode_content(value, 0)?;
-        write_json(&JsonValue::Array(vec![
-            JsonValue::String(value_type_name(value.value_type()).to_owned()),
-            content,
-        ]))
+        encode_tagged_bytes(STANDARD, value)
     }
 
     pub fn decode_value(&self, data: Bytes) -> Result<Value, DecodeError> {
-        let raw = parse_json(&data)?;
-        let JsonValue::Array(elements) = &raw else {
-            return Err(invalid_json("a tagged value must be an array"));
-        };
-        if elements.len() != 2 {
-            return Err(invalid_json("a tagged value must contain type and value"));
-        }
-        decode_tagged(&elements[0], &elements[1])
+        decode_tagged_bytes(STANDARD, data)
     }
 
     pub fn encode_value_content(&self, value: &Value) -> Result<Bytes, EncodeError> {
-        write_json(&encode_content(value, 0)?)
+        encode_content_bytes(STANDARD, value)
     }
 
     pub fn decode_value_content(
@@ -144,18 +196,53 @@ impl JsonEncoding {
         data: Bytes,
         value_type: ValueType,
     ) -> Result<Value, DecodeError> {
-        let raw = parse_json(&data)?;
-        decode_content(Some(&raw), value_type)
+        decode_content_bytes(STANDARD, data, value_type)
+    }
+}
+
+impl CompactJsonEncoding {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn encode_value(&self, value: &Value) -> Result<Bytes, EncodeError> {
+        encode_tagged_bytes(COMPACT, value)
+    }
+
+    pub fn decode_value(&self, data: Bytes) -> Result<Value, DecodeError> {
+        decode_tagged_bytes(COMPACT, data)
+    }
+
+    pub fn encode_value_content(&self, value: &Value) -> Result<Bytes, EncodeError> {
+        encode_content_bytes(COMPACT, value)
+    }
+
+    pub fn decode_value_content(
+        &self,
+        data: Bytes,
+        value_type: ValueType,
+    ) -> Result<Value, DecodeError> {
+        decode_content_bytes(COMPACT, data, value_type)
     }
 }
 
 impl MessageEncoding for JsonEncoding {
     fn encode(&self, message: &Message) -> Result<Bytes, EncodeError> {
-        write_json(&encode_message(message)?)
+        encode_message_bytes(STANDARD, message)
     }
 
     fn decode(&self, data: Bytes) -> Result<Message, DecodeError> {
-        decode_message(&parse_json(&data)?)
+        decode_message_bytes(STANDARD, data)
+    }
+}
+
+impl MessageEncoding for CompactJsonEncoding {
+    fn encode(&self, message: &Message) -> Result<Bytes, EncodeError> {
+        encode_message_bytes(COMPACT, message)
+    }
+
+    fn decode(&self, data: Bytes) -> Result<Message, DecodeError> {
+        decode_message_bytes(COMPACT, data)
     }
 }
 
@@ -179,6 +266,68 @@ impl ValueEncoding for JsonEncoding {
     ) -> Result<Value, DecodeError> {
         JsonEncoding::decode_value_content(self, data, value_type)
     }
+}
+
+impl ValueEncoding for CompactJsonEncoding {
+    fn encode_value(&self, value: &Value) -> Result<Bytes, EncodeError> {
+        CompactJsonEncoding::encode_value(self, value)
+    }
+
+    fn decode_value(&self, data: Bytes) -> Result<Value, DecodeError> {
+        CompactJsonEncoding::decode_value(self, data)
+    }
+
+    fn encode_value_content(&self, value: &Value) -> Result<Bytes, EncodeError> {
+        CompactJsonEncoding::encode_value_content(self, value)
+    }
+
+    fn decode_value_content(
+        &self,
+        data: Bytes,
+        value_type: ValueType,
+    ) -> Result<Value, DecodeError> {
+        CompactJsonEncoding::decode_value_content(self, data, value_type)
+    }
+}
+
+fn encode_tagged_bytes(format: JsonFormat, value: &Value) -> Result<Bytes, EncodeError> {
+    let content = encode_content(value, 0, format)?;
+    write_json(&JsonValue::Array(vec![
+        encode_value_type_tag(format, value.value_type()),
+        content,
+    ]))
+}
+
+fn decode_tagged_bytes(format: JsonFormat, data: Bytes) -> Result<Value, DecodeError> {
+    let raw = parse_json(&data)?;
+    let JsonValue::Array(elements) = &raw else {
+        return Err(invalid_json("a tagged value must be an array"));
+    };
+    if elements.len() != 2 {
+        return Err(invalid_json("a tagged value must contain type and value"));
+    }
+    decode_tagged(&elements[0], &elements[1], format)
+}
+
+fn encode_content_bytes(format: JsonFormat, value: &Value) -> Result<Bytes, EncodeError> {
+    write_json(&encode_content(value, 0, format)?)
+}
+
+fn decode_content_bytes(
+    format: JsonFormat,
+    data: Bytes,
+    value_type: ValueType,
+) -> Result<Value, DecodeError> {
+    let raw = parse_json(&data)?;
+    decode_content(Some(&raw), value_type, format)
+}
+
+fn encode_message_bytes(format: JsonFormat, message: &Message) -> Result<Bytes, EncodeError> {
+    write_json(&encode_message(message, format)?)
+}
+
+fn decode_message_bytes(format: JsonFormat, data: Bytes) -> Result<Message, DecodeError> {
+    decode_message(&parse_json(&data)?, format)
 }
 
 fn invalid_json(message: impl Into<String>) -> DecodeError {
@@ -307,7 +456,50 @@ fn value_type_name(value_type: ValueType) -> &'static str {
     }
 }
 
-fn decode_value_type(value: &JsonValue) -> Result<ValueType, DecodeError> {
+fn encode_message_type_tag(format: JsonFormat, message_type: MessageType) -> JsonValue {
+    if format.numeric_types {
+        JsonValue::Number((message_type as u8).to_string())
+    } else {
+        JsonValue::String(message_type_name(message_type).to_owned())
+    }
+}
+
+fn encode_value_type_tag(format: JsonFormat, value_type: ValueType) -> JsonValue {
+    if format.numeric_types {
+        JsonValue::Number((value_type as u8).to_string())
+    } else {
+        JsonValue::String(value_type_name(value_type).to_owned())
+    }
+}
+
+fn numeric_tag(value: &JsonValue, maximum: u8, kind: &str) -> Result<u8, DecodeError> {
+    let JsonValue::Number(number) = value else {
+        return Err(invalid_json(format!("{kind} type must be an integer")));
+    };
+    let normalized = if number == "-0" { "0" } else { number };
+    if normalized.len() == 1 {
+        let digit = normalized.as_bytes()[0];
+        if digit.is_ascii_digit() && digit - b'0' <= maximum {
+            return Ok(digit - b'0');
+        }
+    }
+    Err(invalid_json(format!("unknown {kind} type {number:?}")))
+}
+
+fn decode_value_type(format: JsonFormat, value: &JsonValue) -> Result<ValueType, DecodeError> {
+    if format.numeric_types {
+        return match numeric_tag(value, 7, "value")? {
+            0 => Ok(ValueType::Null),
+            1 => Ok(ValueType::Integer),
+            2 => Ok(ValueType::Double),
+            3 => Ok(ValueType::String),
+            4 => Ok(ValueType::Data),
+            5 => Ok(ValueType::Path),
+            6 => Ok(ValueType::List),
+            7 => Ok(ValueType::Map),
+            _ => Err(invalid_json("unknown value type")),
+        };
+    }
     let JsonValue::String(name) = value else {
         return Err(invalid_json("value type must be a string"));
     };
@@ -478,14 +670,31 @@ fn decode_path(value: &JsonValue) -> Result<Path, DecodeError> {
     }
 }
 
-fn decode_optional_path(object: &[(String, JsonValue)]) -> Result<Path, DecodeError> {
-    non_null_field(object, "path").map_or_else(|| Ok(Path::empty()), decode_path)
+fn decode_optional_path(
+    object: &[(String, JsonValue)],
+    format: JsonFormat,
+) -> Result<Path, DecodeError> {
+    non_null_field(object, format.keys.path).map_or_else(|| Ok(Path::empty()), decode_path)
 }
 
-fn decode_message_type(object: &[(String, JsonValue)]) -> Result<MessageType, DecodeError> {
-    let Some(value) = non_null_field(object, "message") else {
+fn decode_message_type(
+    format: JsonFormat,
+    object: &[(String, JsonValue)],
+) -> Result<MessageType, DecodeError> {
+    let Some(value) = non_null_field(object, format.keys.message) else {
         return Ok(MessageType::Data);
     };
+    if format.numeric_types {
+        return match numeric_tag(value, 5, "message")? {
+            0 => Ok(MessageType::Data),
+            1 => Ok(MessageType::Request),
+            2 => Ok(MessageType::Deletion),
+            3 => Ok(MessageType::SubscriptionInclusion),
+            4 => Ok(MessageType::SubscriptionExclusion),
+            5 => Ok(MessageType::SubscriptionDeletion),
+            _ => Err(invalid_json("unknown message type")),
+        };
+    }
     let JsonValue::String(name) = value else {
         return Err(invalid_json("message type must be a string"));
     };
@@ -500,27 +709,27 @@ fn decode_message_type(object: &[(String, JsonValue)]) -> Result<MessageType, De
     }
 }
 
-fn has_sample(object: &[(String, JsonValue)]) -> bool {
-    has_field(object, "value") || has_field(object, "type")
+fn has_sample(object: &[(String, JsonValue)], format: JsonFormat) -> bool {
+    has_field(object, format.keys.value) || has_field(object, format.keys.value_type)
 }
 
-fn decode_message(value: &JsonValue) -> Result<Message, DecodeError> {
+fn decode_message(value: &JsonValue, format: JsonFormat) -> Result<Message, DecodeError> {
     let object = as_object(value)?;
-    let message_type = decode_message_type(object)?;
-    let path = decode_optional_path(object)?;
-    let count = decode_optional_u64(object, "count")?;
-    let depth = decode_optional_u64(object, "depth")?;
-    let id = decode_optional_i64(object, "id")?;
-    let end = decode_optional_timestamp(object, "end")?;
+    let message_type = decode_message_type(format, object)?;
+    let path = decode_optional_path(object, format)?;
+    let count = decode_optional_u64(object, format.keys.count)?;
+    let depth = decode_optional_u64(object, format.keys.depth)?;
+    let id = decode_optional_i64(object, format.keys.id)?;
+    let end = decode_optional_timestamp(object, format.keys.end)?;
     let data = if message_type == MessageType::Data {
-        decode_tree(object)?
+        decode_tree(object, format)?
     } else {
         SampleTree::empty()
     };
-    let time = if message_type == MessageType::Data && has_sample(object) {
+    let time = if message_type == MessageType::Data && has_sample(object, format) {
         None
     } else {
-        decode_optional_timestamp(object, "time")?
+        decode_optional_timestamp(object, format.keys.time)?
     };
     Ok(Message {
         message_type,
@@ -534,23 +743,29 @@ fn decode_message(value: &JsonValue) -> Result<Message, DecodeError> {
     })
 }
 
-fn decode_tree(object: &[(String, JsonValue)]) -> Result<SampleTree, DecodeError> {
+fn decode_tree(
+    object: &[(String, JsonValue)],
+    format: JsonFormat,
+) -> Result<SampleTree, DecodeError> {
     let mut samples = Vec::new();
-    if let Some(raw) = non_null_field(object, "samples") {
+    if let Some(raw) = non_null_field(object, format.keys.samples) {
         for element in as_array(raw)? {
             let sample = as_object(element)?;
-            if has_sample(sample) {
-                samples.push(decode_sample(sample)?);
+            if has_sample(sample, format) {
+                samples.push(decode_sample(sample, format)?);
             }
         }
     }
-    if has_sample(object) {
-        samples.insert(0, decode_sample(object)?);
+    if has_sample(object, format) {
+        samples.insert(0, decode_sample(object, format)?);
     }
     let mut children = BTreeMap::new();
-    if let Some(raw) = non_null_field(object, "children") {
+    if let Some(raw) = non_null_field(object, format.keys.children) {
         for (name, value) in as_object(raw)? {
-            children.insert(normalize_name(name), decode_tree(as_object(value)?)?);
+            children.insert(
+                normalize_name(name),
+                decode_tree(as_object(value)?, format)?,
+            );
         }
     }
     let mut tree = SampleTree::new(samples, children);
@@ -558,21 +773,29 @@ fn decode_tree(object: &[(String, JsonValue)]) -> Result<SampleTree, DecodeError
     Ok(tree)
 }
 
-fn decode_sample(object: &[(String, JsonValue)]) -> Result<Sample, DecodeError> {
+fn decode_sample(
+    object: &[(String, JsonValue)],
+    format: JsonFormat,
+) -> Result<Sample, DecodeError> {
     Ok(Sample::new(
-        decode_value_from_container(object)?,
-        decode_optional_timestamp(object, "time")?,
+        decode_value_from_container(object, format)?,
+        decode_optional_timestamp(object, format.keys.time)?,
     ))
 }
 
-fn decode_value_from_container(object: &[(String, JsonValue)]) -> Result<Value, DecodeError> {
-    if has_field(object, "type") {
+fn decode_value_from_container(
+    object: &[(String, JsonValue)],
+    format: JsonFormat,
+) -> Result<Value, DecodeError> {
+    if has_field(object, format.keys.value_type) {
         let value_type = decode_value_type(
-            field(object, "type").ok_or_else(|| invalid_json("missing value type"))?,
+            format,
+            field(object, format.keys.value_type)
+                .ok_or_else(|| invalid_json("missing value type"))?,
         )?;
-        return decode_content(field(object, "value"), value_type);
+        return decode_content(field(object, format.keys.value), value_type, format);
     }
-    match field(object, "value") {
+    match field(object, format.keys.value) {
         None | Some(JsonValue::Null) => Ok(Value::Null),
         Some(JsonValue::Bool(value)) => Ok(Value::Integer(i64::from(*value))),
         Some(value @ JsonValue::Number(_)) => Ok(Value::Double(number_to_f64(value)?)),
@@ -582,11 +805,23 @@ fn decode_value_from_container(object: &[(String, JsonValue)]) -> Result<Value, 
     }
 }
 
-fn decode_tagged(raw_type: &JsonValue, raw_value: &JsonValue) -> Result<Value, DecodeError> {
-    decode_content(Some(raw_value), decode_value_type(raw_type)?)
+fn decode_tagged(
+    raw_type: &JsonValue,
+    raw_value: &JsonValue,
+    format: JsonFormat,
+) -> Result<Value, DecodeError> {
+    decode_content(
+        Some(raw_value),
+        decode_value_type(format, raw_type)?,
+        format,
+    )
 }
 
-fn decode_content(raw: Option<&JsonValue>, value_type: ValueType) -> Result<Value, DecodeError> {
+fn decode_content(
+    raw: Option<&JsonValue>,
+    value_type: ValueType,
+    format: JsonFormat,
+) -> Result<Value, DecodeError> {
     match value_type {
         ValueType::Null => match raw {
             None | Some(JsonValue::Null) => Ok(Value::Null),
@@ -627,7 +862,7 @@ fn decode_content(raw: Option<&JsonValue>, value_type: ValueType) -> Result<Valu
             }
             let mut values = Vec::with_capacity(items.len() / 2);
             for pair in items.chunks_exact(2) {
-                values.push(decode_tagged(&pair[0], &pair[1])?);
+                values.push(decode_tagged(&pair[0], &pair[1], format)?);
             }
             Ok(Value::List(values))
         }
@@ -643,14 +878,18 @@ fn decode_content(raw: Option<&JsonValue>, value_type: ValueType) -> Result<Valu
                 let JsonValue::String(key) = &triple[0] else {
                     return Err(invalid_json("map keys must be strings"));
                 };
-                entries.push((key.clone(), decode_tagged(&triple[1], &triple[2])?));
+                entries.push((key.clone(), decode_tagged(&triple[1], &triple[2], format)?));
             }
             Ok(Value::map(entries))
         }
     }
 }
 
-fn encode_content(value: &Value, depth: usize) -> Result<JsonValue, EncodeError> {
+fn encode_content(
+    value: &Value,
+    depth: usize,
+    format: JsonFormat,
+) -> Result<JsonValue, EncodeError> {
     match value {
         Value::Null => Ok(JsonValue::Null),
         Value::Integer(value) => Ok(JsonValue::Number(value.to_string())),
@@ -669,10 +908,8 @@ fn encode_content(value: &Value, depth: usize) -> Result<JsonValue, EncodeError>
             ensure_encode_depth(depth)?;
             let mut items = Vec::with_capacity(values.len() * 2);
             for value in values {
-                items.push(JsonValue::String(
-                    value_type_name(value.value_type()).to_owned(),
-                ));
-                items.push(encode_content(value, depth + 1)?);
+                items.push(encode_value_type_tag(format, value.value_type()));
+                items.push(encode_content(value, depth + 1, format)?);
             }
             Ok(JsonValue::Array(items))
         }
@@ -681,10 +918,8 @@ fn encode_content(value: &Value, depth: usize) -> Result<JsonValue, EncodeError>
             let mut items = Vec::with_capacity(values.len() * 3);
             for (key, value) in values {
                 items.push(JsonValue::String(key.clone()));
-                items.push(JsonValue::String(
-                    value_type_name(value.value_type()).to_owned(),
-                ));
-                items.push(encode_content(value, depth + 1)?);
+                items.push(encode_value_type_tag(format, value.value_type()));
+                items.push(encode_content(value, depth + 1, format)?);
             }
             Ok(JsonValue::Array(items))
         }
@@ -695,6 +930,7 @@ fn encode_value_into(
     value: &Value,
     object: &mut Vec<(String, JsonValue)>,
     depth: usize,
+    format: JsonFormat,
 ) -> Result<(), EncodeError> {
     let needs_type = matches!(
         value,
@@ -703,11 +939,15 @@ fn encode_value_into(
     if needs_type {
         put(
             object,
-            "type",
-            JsonValue::String(value_type_name(value.value_type()).to_owned()),
+            format.keys.value_type,
+            encode_value_type_tag(format, value.value_type()),
         );
     }
-    put(object, "value", encode_content(value, depth)?);
+    put(
+        object,
+        format.keys.value,
+        encode_content(value, depth, format)?,
+    );
     Ok(())
 }
 
@@ -715,12 +955,13 @@ fn encode_sample_into(
     sample: &Sample,
     object: &mut Vec<(String, JsonValue)>,
     depth: usize,
+    format: JsonFormat,
 ) -> Result<(), EncodeError> {
-    encode_value_into(&sample.value, object, depth)?;
+    encode_value_into(&sample.value, object, depth, format)?;
     if let Some(timestamp) = sample.timestamp {
         put(
             object,
-            "time",
+            format.keys.time,
             JsonValue::Number(format_float(timestamp.as_unix_seconds())?),
         );
     }
@@ -732,38 +973,39 @@ fn encode_tree_into(
     object: &mut Vec<(String, JsonValue)>,
     can_use_root: bool,
     depth: usize,
+    format: JsonFormat,
 ) -> Result<(), EncodeError> {
     ensure_encode_depth(depth)?;
     if tree.samples.len() == 1 && can_use_root {
-        encode_sample_into(&tree.samples[0], object, depth)?;
+        encode_sample_into(&tree.samples[0], object, depth, format)?;
     } else if !tree.samples.is_empty() {
         let mut samples = Vec::with_capacity(tree.samples.len());
         for sample in &tree.samples {
             let mut encoded = Vec::new();
-            encode_sample_into(sample, &mut encoded, depth)?;
+            encode_sample_into(sample, &mut encoded, depth, format)?;
             samples.push(JsonValue::Object(encoded));
         }
-        put(object, "samples", JsonValue::Array(samples));
+        put(object, format.keys.samples, JsonValue::Array(samples));
     }
     if !tree.children.is_empty() {
         let mut children = Vec::with_capacity(tree.children.len());
         for (name, child) in &tree.children {
             let mut encoded = Vec::new();
-            encode_tree_into(child, &mut encoded, true, depth + 1)?;
+            encode_tree_into(child, &mut encoded, true, depth + 1, format)?;
             children.push((name.clone(), JsonValue::Object(encoded)));
         }
-        put(object, "children", JsonValue::Object(children));
+        put(object, format.keys.children, JsonValue::Object(children));
     }
     Ok(())
 }
 
-fn encode_message(message: &Message) -> Result<JsonValue, EncodeError> {
+fn encode_message(message: &Message, format: JsonFormat) -> Result<JsonValue, EncodeError> {
     let mut object = Vec::new();
     if message.message_type != MessageType::Data {
         put(
             &mut object,
-            "message",
-            JsonValue::String(message_type_name(message.message_type).to_owned()),
+            format.keys.message,
+            encode_message_type_tag(format, message.message_type),
         );
     }
     if !message.path.is_empty() {
@@ -778,33 +1020,51 @@ fn encode_message(message: &Message) -> Result<JsonValue, EncodeError> {
                     .collect(),
             )
         };
-        put(&mut object, "path", path);
+        put(&mut object, format.keys.path, path);
     }
     if message.message_type == MessageType::Data {
-        encode_tree_into(&message.data, &mut object, message.time.is_none(), 0)?;
+        encode_tree_into(
+            &message.data,
+            &mut object,
+            message.time.is_none(),
+            0,
+            format,
+        )?;
     }
     if let Some(count) = message.count {
-        put(&mut object, "count", JsonValue::Number(count.to_string()));
+        put(
+            &mut object,
+            format.keys.count,
+            JsonValue::Number(count.to_string()),
+        );
     }
     if let Some(depth) = message.depth {
-        put(&mut object, "depth", JsonValue::Number(depth.to_string()));
+        put(
+            &mut object,
+            format.keys.depth,
+            JsonValue::Number(depth.to_string()),
+        );
     }
     if let Some(time) = message.time {
         put(
             &mut object,
-            "time",
+            format.keys.time,
             JsonValue::Number(format_float(time.as_unix_seconds())?),
         );
     }
     if let Some(end) = message.end {
         put(
             &mut object,
-            "end",
+            format.keys.end,
             JsonValue::Number(format_float(end.as_unix_seconds())?),
         );
     }
     if let Some(id) = message.id {
-        put(&mut object, "id", JsonValue::Number(id.to_string()));
+        put(
+            &mut object,
+            format.keys.id,
+            JsonValue::Number(id.to_string()),
+        );
     }
     Ok(JsonValue::Object(object))
 }
