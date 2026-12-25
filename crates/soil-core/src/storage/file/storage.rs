@@ -11,6 +11,7 @@ use bytes::{Bytes, BytesMut};
 use super::config::FileStorageConfig;
 use super::format::{BINARY_SAMPLE_FILE_NAME, SampleFileFormat, TEXT_SAMPLE_FILE_NAME};
 use super::naming::FileNaming;
+use super::process::{PROCESS_LOCK_FILE_NAME, ProcessLock, ProcessLockKind};
 use super::segments::{
     SampleRange, Segment, SegmentFileNames, bounds, newest_segment, segment_key,
     segments as list_segments,
@@ -52,6 +53,7 @@ struct Inner {
     directory: PathBuf,
     layout: FileLayout,
     maximum_file_size: Option<u64>,
+    multi_process: bool,
     state: Mutex<State>,
 }
 
@@ -62,18 +64,26 @@ struct FileLayout {
 }
 
 impl FileLayout {
-    fn new(format: Arc<dyn SampleFileFormat>) -> Result<Self, StorageError> {
+    fn new(format: Arc<dyn SampleFileFormat>, multi_process: bool) -> Result<Self, StorageError> {
         let file_name = format.file_name().to_owned();
         validate_sample_file_name(&file_name)?;
+        if multi_process && file_name == PROCESS_LOCK_FILE_NAME {
+            return Err(StorageError::InvalidData(format!(
+                "sample file name {file_name:?} is reserved for multi-process locking"
+            )));
+        }
         let segment_names = SegmentFileNames::new(&file_name);
-        let reserved_segment_names = [
+        let mut reserved_segment_names = [
             file_name.as_str(),
             BINARY_SAMPLE_FILE_NAME,
             TEXT_SAMPLE_FILE_NAME,
         ]
         .into_iter()
         .map(SegmentFileNames::new)
-        .collect();
+        .collect::<Vec<_>>();
+        if multi_process {
+            reserved_segment_names.push(SegmentFileNames::new(PROCESS_LOCK_FILE_NAME));
+        }
         Ok(Self {
             format,
             segment_names,
@@ -110,6 +120,13 @@ impl AppendState {
 impl FileStorage {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self::with_config_unchecked(directory, FileStorageConfig::default())
+    }
+
+    pub fn with_multi_process(directory: impl Into<PathBuf>) -> Self {
+        Self::with_config_unchecked(
+            directory,
+            FileStorageConfig::default().with_multi_process(true),
+        )
     }
 
     pub fn with_durability(directory: impl Into<PathBuf>, durability: FileDurability) -> Self {
@@ -205,13 +222,15 @@ impl FileStorage {
             naming,
             durability,
             maximum_file_size,
+            multi_process,
         } = config;
-        let layout = FileLayout::new(format)?;
+        let layout = FileLayout::new(format, multi_process)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 directory: directory.into(),
                 layout,
                 maximum_file_size,
+                multi_process,
                 state: Mutex::new(State {
                     append: BTreeMap::new(),
                     durability,
@@ -231,9 +250,19 @@ impl FileStorage {
             directory,
             layout,
             maximum_file_size,
+            multi_process,
             state,
         } = &*self.inner;
         let mut state = state.lock().map_err(|_| StorageError::Poisoned)?;
+        let _process_lock = acquire_process_lock(
+            directory,
+            *multi_process,
+            state.durability,
+            ProcessLockKind::Exclusive,
+        )?;
+        if *multi_process {
+            state.append.clear();
+        }
         let mut stamped = stamp_tree(tree, now);
         stamped.canonicalize();
         let directory = directory_for(
@@ -250,9 +279,16 @@ impl FileStorage {
             directory,
             layout,
             maximum_file_size: _,
+            multi_process,
             state,
         } = &*self.inner;
         let state = state.lock().map_err(|_| StorageError::Poisoned)?;
+        let _process_lock = acquire_process_lock(
+            directory,
+            *multi_process,
+            state.durability,
+            ProcessLockKind::Shared,
+        )?;
         let directory = directory_for(
             directory,
             &query.path,
@@ -273,9 +309,19 @@ impl FileStorage {
             directory,
             layout,
             maximum_file_size,
+            multi_process,
             state,
         } = &*self.inner;
         let mut state = state.lock().map_err(|_| StorageError::Poisoned)?;
+        let _process_lock = acquire_process_lock(
+            directory,
+            *multi_process,
+            state.durability,
+            ProcessLockKind::Exclusive,
+        )?;
+        if *multi_process {
+            state.append.clear();
+        }
         let root = directory.clone();
         let directory = directory_for(
             &root,
@@ -346,6 +392,23 @@ where
         .await
         .map_err(|error| StorageError::Task(error.to_string()))?;
     Ok(result?)
+}
+
+fn acquire_process_lock(
+    directory: &FilePath,
+    enabled: bool,
+    durability: FileDurability,
+    kind: ProcessLockKind,
+) -> Result<Option<ProcessLock>, StorageError> {
+    if !enabled {
+        return Ok(None);
+    }
+    create_directories(directory, durability)?;
+    let lock = ProcessLock::acquire(directory, kind)?;
+    if durability.syncs_directories() {
+        sync_directory(directory)?;
+    }
+    Ok(Some(lock))
 }
 
 fn directory_for(
