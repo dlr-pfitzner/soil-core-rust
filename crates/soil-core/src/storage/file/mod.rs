@@ -13,4 +13,4 @@ mod test_support;
 mod tests;
 
 pub use naming::{EscapedFileNaming, FileNaming};
-pub use storage::FileStorage;
+pub use storage::{FileDurability, FileStorage};

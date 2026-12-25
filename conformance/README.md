@@ -128,7 +128,7 @@ python3 conformance/file_storage_live_python.py \
   --rust-binary target/debug/soil-storage-node
 ```
 
-The file checks demonstrate controlled-restart persistence and Python interoperability, not power-loss durability, multi-segment transactions or multi-process access. They use the default `EscapedFileNaming`; Rust also accepts a custom `Arc<dyn FileNaming>` through `with_naming` and `with_maximum_file_size_and_naming`. A custom strategy must reversibly and canonically map components to safe single path components, and the same strategy is required to reopen its directories. Empty, absolute, parent-relative and separator-containing names are rejected. Custom naming is covered by Rust unit tests, not by the Python exchange; text/custom formats remain open.
+The file checks demonstrate controlled-restart persistence and Python interoperability. Durability tests exercise append, rollover, rewrite, delete and reopen for every policy, but are not crash or power-loss proof and do not provide multi-segment transactions or multi-process access. They use the default `EscapedFileNaming`; Rust also accepts a custom `Arc<dyn FileNaming>` through `with_naming` and `with_maximum_file_size_and_naming`. A custom strategy must reversibly and canonically map components to safe single path components, and the same strategy is required to reopen its directories. Empty, absolute, parent-relative and separator-containing names are rejected. Custom naming is covered by Rust unit tests, not by the Python exchange; text/custom formats remain open.
 
 ## Subscription vectors
 

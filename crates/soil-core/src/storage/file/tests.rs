@@ -5,7 +5,7 @@ use bytes::{Bytes, BytesMut};
 
 use super::format::BinarySampleFileFormat;
 use super::test_support::{TestDirectory, example_tree, pruned, time, values};
-use super::{EscapedFileNaming, FileNaming, FileStorage};
+use super::{EscapedFileNaming, FileDurability, FileNaming, FileStorage};
 use crate::components::{Provider, Storage};
 use crate::storage::{MemoryStorage, Query, StorageError};
 use crate::{Path, Sample, SampleTree, Value};
@@ -808,6 +808,14 @@ fn maximum_file_size_must_be_positive() {
         Err(StorageError::InvalidData(_))
     ));
     assert!(matches!(
+        FileStorage::with_maximum_file_size_and_durability(
+            temporary.storage_directory(),
+            0,
+            FileDurability::SyncFilesAndDirectories,
+        ),
+        Err(StorageError::InvalidData(_))
+    ));
+    assert!(matches!(
         FileStorage::with_maximum_file_size_and_naming(
             temporary.storage_directory(),
             0,
@@ -896,6 +904,40 @@ fn sample_tree_children_are_written_recursively() {
     assert_eq!(tree.children["a"].children["b"].samples.len(), 1);
     assert_eq!(tree.children["a"].samples.len(), 2);
     assert_eq!(tree.samples.len(), 5);
+}
+
+#[test]
+fn durability_policies_preserve_append_rollover_rewrite_delete_and_reopen() {
+    assert_eq!(FileDurability::default(), FileDurability::BestEffort);
+    for durability in [
+        FileDurability::BestEffort,
+        FileDurability::SyncFiles,
+        FileDurability::SyncFilesAndDirectories,
+    ] {
+        let temporary = TestDirectory::new();
+        let directory = temporary.storage_directory();
+        let path = Path::from(["root", "device"]);
+        let storage =
+            FileStorage::with_maximum_file_size_and_durability(&directory, 100, durability)
+                .unwrap();
+        for value in 1..=20 {
+            accept_value(&storage, &path, value, value as f64).unwrap();
+        }
+        accept_value(&storage, &path, 0, 0.5).unwrap();
+        let expected = (0..=20).map(Value::Integer).collect::<Vec<_>>();
+        assert_eq!(values(&storage, &path), expected, "{durability:?}");
+        drop(storage);
+
+        let reopened = FileStorage::with_durability(&directory, durability);
+        assert_eq!(values(&reopened, &path), expected, "{durability:?}");
+        reopened.delete(&Query::new(path.clone())).unwrap();
+        assert_eq!(
+            values(&reopened, &path),
+            Vec::<Value>::new(),
+            "{durability:?}"
+        );
+        assert!(!directory.join("root").exists(), "{durability:?}");
+    }
 }
 
 fn accept_value(
