@@ -100,12 +100,12 @@ jobs:
           repository: DLR-RB/soil-core-swift
           ref: cf9d6bb829a82833543585f516d1a74b57c6890b
           path: swift-core
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
       - name: Install Python and Rust build tools
         run: |
           apt-get update
           apt-get install -y python3 curl build-essential
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: cargo build --bin soil-composition-node
       - run: python3 conformance/composition_live_swift.py --swift-core swift-core --rust-binary target/debug/soil-composition-node --configuration debug
       - run: python3 conformance/swift_benchmark.py --swift-core swift-core --configuration release --iterations 1 --warmup 0 --small-devices 4 --large-samples 512
