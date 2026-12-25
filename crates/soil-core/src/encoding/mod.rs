@@ -6,8 +6,8 @@ use bytes::Bytes;
 use crate::{Value, ValueType};
 
 pub use binary::{BinaryEncoding, DecodeError, EncodeError, MessageEncoding};
-pub use json::JsonEncoding;
 pub(crate) use json::format_float;
+pub use json::{CompactJsonEncoding, JsonEncoding};
 
 pub trait ValueEncoding: Send + Sync {
     fn encode_value(&self, value: &Value) -> Result<Bytes, EncodeError>;

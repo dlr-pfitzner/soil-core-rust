@@ -1,5 +1,7 @@
 use bytes::Bytes;
-use soil_core::encoding::{BinaryEncoding, JsonEncoding, MessageEncoding};
+use soil_core::encoding::{BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding};
+
+const USAGE: &str = "usage: soil-codec decode <hex> [binary|json|compact-json]";
 
 fn roundtrip(
     encoding: &dyn MessageEncoding,
@@ -16,17 +18,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let input = arguments.next().ok_or("missing hexadecimal input")?;
             let format = arguments.next().unwrap_or_else(|| "binary".to_owned());
             if arguments.next().is_some() {
-                return Err("usage: soil-codec decode <hex> [binary|json]".into());
+                return Err(USAGE.into());
             }
             let data = Bytes::from(hex::decode(input)?);
             let encoded = match format.as_str() {
                 "binary" => roundtrip(&BinaryEncoding::default(), data)?,
                 "json" => roundtrip(&JsonEncoding::new(), data)?,
-                _ => return Err("usage: soil-codec decode <hex> [binary|json]".into()),
+                "compact-json" => roundtrip(&CompactJsonEncoding::new(), data)?,
+                _ => return Err(USAGE.into()),
             };
             println!("{}", hex::encode(encoded));
             Ok(())
         }
-        _ => Err("usage: soil-codec decode <hex> [binary|json]".into()),
+        _ => Err(USAGE.into()),
     }
 }

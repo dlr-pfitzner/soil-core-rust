@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use serde::Deserialize;
-use soil_core::encoding::{BinaryEncoding, JsonEncoding, MessageEncoding};
+use soil_core::encoding::{BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding};
 use soil_core::{Message, MessageType, Path, Sample, SampleTree, Timestamp, Value};
 
 #[derive(Deserialize)]
@@ -192,15 +192,9 @@ fn assert_same_json(actual: &[u8], expected: &str, label: &str) {
     assert_eq!(actual, expected, "{label}");
 }
 
-#[test]
-fn python_json_reference_vectors() {
-    let input = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../conformance/vectors/json.json"
-    ))
-    .unwrap();
+fn verify_json_vectors(path: &str, encoding: &dyn MessageEncoding) {
+    let input = std::fs::read_to_string(path).unwrap();
     let vectors: VectorFile = serde_json::from_str(&input).unwrap();
-    let encoding = JsonEncoding::new();
     assert_eq!(vectors.cases.len(), 18);
     for case in vectors.cases {
         let message = message_for_case(&case.name);
@@ -217,4 +211,26 @@ fn python_json_reference_vectors() {
             &format!("{} decode/re-encode", case.name),
         );
     }
+}
+
+#[test]
+fn python_json_reference_vectors() {
+    verify_json_vectors(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../conformance/vectors/json.json"
+        ),
+        &JsonEncoding::new(),
+    );
+}
+
+#[test]
+fn python_compact_json_reference_vectors() {
+    verify_json_vectors(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../conformance/vectors/compact-json.json"
+        ),
+        &CompactJsonEncoding::new(),
+    );
 }

@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use soil_core::components::{Provider, Storage};
-use soil_core::encoding::JsonEncoding;
+use soil_core::encoding::{CompactJsonEncoding, JsonEncoding};
 use soil_core::storage::{
     BinarySampleFileFormat, FileStorage, FileStorageConfig, MemoryStorage, Query, SampleFileFormat,
     StorageError, TextSampleFileFormat,
 };
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
+
+const USAGE: &str = "usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name] [binary|binary-json|binary-compact-json|text|compact-text]";
 
 fn time(seconds: f64) -> Timestamp {
     Timestamp::from_unix_seconds(seconds).unwrap()
@@ -143,7 +145,17 @@ fn file_storage(
             Arc::new(JsonEncoding::new()),
             format_file_name.unwrap_or("samples.bin"),
         )),
+        "binary-compact-json" => {
+            Arc::new(BinarySampleFileFormat::with_value_encoding_and_file_name(
+                Arc::new(CompactJsonEncoding::new()),
+                format_file_name.unwrap_or("samples.bin"),
+            ))
+        }
         "text" => Arc::new(TextSampleFileFormat::with_file_name(
+            format_file_name.unwrap_or("samples.txt"),
+        )),
+        "compact-text" => Arc::new(TextSampleFileFormat::with_value_encoding_and_file_name(
+            Arc::new(CompactJsonEncoding::new()),
             format_file_name.unwrap_or("samples.txt"),
         )),
         _ => {
@@ -203,7 +215,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let format_file_name = arguments.next();
     let format_kind = arguments.next().unwrap_or_else(|| "binary".to_owned());
     if arguments.next().is_some() {
-        return Err("usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name] [binary|binary-json|text]".into());
+        return Err(USAGE.into());
     }
     match command.as_str() {
         "write" => write(
@@ -218,6 +230,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             format_file_name.as_deref(),
             &format_kind,
         ),
-        _ => Err("usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name] [binary|binary-json|text]".into()),
+        _ => Err(USAGE.into()),
     }
 }

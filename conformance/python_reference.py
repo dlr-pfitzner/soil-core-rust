@@ -120,6 +120,10 @@ def make_encoding(name):
         from soil.encoding.json import JsonEncoding
 
         return JsonEncoding()
+    if name == "compact-json":
+        from soil.encoding.json import CompactJsonEncoding
+
+        return CompactJsonEncoding()
     raise ValueError(f"unknown encoding {name}")
 
 
@@ -189,7 +193,7 @@ def verify(vectors_path, rust_cli):
                 str(rust_cli),
                 "decode",
                 expected.encode("utf-8").hex(),
-                "json",
+                encoding_name,
             ]
         result = subprocess.run(
             command,
@@ -223,7 +227,9 @@ def main():
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--rust-cli", type=Path)
     parser.add_argument("--generate", action="store_true")
-    parser.add_argument("--encoding", choices=("binary", "json"), default="binary")
+    parser.add_argument(
+        "--encoding", choices=("binary", "json", "compact-json"), default="binary"
+    )
     args = parser.parse_args()
     if args.python_core:
         sys.path.insert(0, str(args.python_core / "src"))
