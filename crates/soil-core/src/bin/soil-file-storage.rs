@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use soil_core::components::{Provider, Storage};
+use soil_core::encoding::JsonEncoding;
 use soil_core::storage::{
-    BinarySampleFileFormat, FileStorage, FileStorageConfig, MemoryStorage, Query, StorageError,
+    BinarySampleFileFormat, FileStorage, FileStorageConfig, MemoryStorage, Query, SampleFileFormat,
+    StorageError, TextSampleFileFormat,
 };
 use soil_core::{Path, Sample, SampleTree, Timestamp, Value};
 
@@ -126,26 +128,43 @@ fn file_storage(
     directory: &FilePath,
     maximum_file_size: Option<u64>,
     format_file_name: Option<&str>,
+    format_kind: &str,
 ) -> Result<FileStorage, StorageError> {
     let mut config = FileStorageConfig::default();
     if let Some(maximum) = maximum_file_size {
         config = config.with_maximum_file_size(maximum);
     }
-    if let Some(file_name) = format_file_name {
-        config = config.with_format(Arc::new(BinarySampleFileFormat::with_file_name(file_name)));
-    }
-    FileStorage::with_config(directory, config)
+    let format: Arc<dyn SampleFileFormat> = match format_kind {
+        "binary" => match format_file_name {
+            Some(file_name) => Arc::new(BinarySampleFileFormat::with_file_name(file_name)),
+            None => Arc::new(BinarySampleFileFormat::new()),
+        },
+        "binary-json" => Arc::new(BinarySampleFileFormat::with_value_encoding_and_file_name(
+            Arc::new(JsonEncoding::new()),
+            format_file_name.unwrap_or("samples.bin"),
+        )),
+        "text" => Arc::new(TextSampleFileFormat::with_file_name(
+            format_file_name.unwrap_or("samples.txt"),
+        )),
+        _ => {
+            return Err(StorageError::Unsupported(format!(
+                "unknown sample format {format_kind}"
+            )));
+        }
+    };
+    FileStorage::with_config(directory, config.with_format(format))
 }
 
 fn write(
     directory: &FilePath,
     maximum_file_size: Option<u64>,
     format_file_name: Option<&str>,
+    format_kind: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let storage = file_storage(directory, maximum_file_size, format_file_name)?;
+    let storage = file_storage(directory, maximum_file_size, format_file_name, format_kind)?;
     apply_operations(&storage)?;
     drop(storage);
-    let reopened = file_storage(directory, maximum_file_size, format_file_name)?;
+    let reopened = file_storage(directory, maximum_file_size, format_file_name, format_kind)?;
     for query in queries() {
         reopened.read(&query)?;
     }
@@ -157,10 +176,11 @@ fn verify(
     directory: &FilePath,
     maximum_file_size: Option<u64>,
     format_file_name: Option<&str>,
+    format_kind: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let reference = MemoryStorage::new();
     apply_operations(&reference)?;
-    let storage = file_storage(directory, maximum_file_size, format_file_name)?;
+    let storage = file_storage(directory, maximum_file_size, format_file_name, format_kind)?;
     for query in queries() {
         let actual = storage.read(&query)?;
         let expected = reference.read(&query)?;
@@ -181,26 +201,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|value| value.parse::<u64>())
         .transpose()?;
     let format_file_name = arguments.next();
+    let format_kind = arguments.next().unwrap_or_else(|| "binary".to_owned());
     if arguments.next().is_some() {
-        return Err(
-            "usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name]"
-                .into(),
-        );
+        return Err("usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name] [binary|binary-json|text]".into());
     }
     match command.as_str() {
         "write" => write(
             FilePath::new(&directory),
             maximum_file_size,
             format_file_name.as_deref(),
+            &format_kind,
         ),
         "verify" => verify(
             FilePath::new(&directory),
             maximum_file_size,
             format_file_name.as_deref(),
+            &format_kind,
         ),
-        _ => Err(
-            "usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name]"
-                .into(),
-        ),
+        _ => Err("usage: soil-file-storage write|verify <directory> [maximum-file-size] [format-file-name] [binary|binary-json|text]".into()),
     }
 }

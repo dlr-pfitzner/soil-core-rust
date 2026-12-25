@@ -1,13 +1,13 @@
 # Conformance suite
 
-The vectors in `vectors/binary.json` are generated from named messages with the pinned Python reference. The same names are constructed independently by the Rust integration test. This keeps the vectors readable and prevents the Rust test from merely replaying its own output.
+The vectors in `vectors/binary.json` and `vectors/json.json` are generated from named messages with the pinned Python reference. The same names are constructed independently by the Rust integration test. This keeps the vectors readable and prevents the Rust test from merely replaying its own output. Binary vectors compare exact bytes. JSON vectors compare parsed values semantically and also record Python's canonical decode/re-encode result, since decoding sorts samples.
 
 Each verification checks:
 
-1. Python encodes the named message to the expected bytes.
-2. Python decodes and deterministically re-encodes those bytes.
-3. Rust encodes the independently constructed message to the same bytes.
-4. Rust decodes the Python bytes and deterministically re-encodes them to the same bytes.
+1. Python encodes the named message to the expected bytes or JSON text.
+2. Python decodes and deterministically re-encodes that input.
+3. Rust encodes the independently constructed message to the same bytes or semantic JSON value.
+4. Rust decodes the Python input and re-encodes it to the same binary bytes or semantic JSON roundtrip result.
 
 ## Run
 
@@ -17,6 +17,10 @@ cargo build --bin soil-codec
 python3 conformance/python_reference.py \
   --python-core /path/to/soil-core-python \
   --vectors conformance/vectors/binary.json \
+  --rust-cli target/debug/soil-codec
+python3 conformance/python_reference.py \
+  --python-core /path/to/soil-core-python \
+  --vectors conformance/vectors/json.json \
   --rust-cli target/debug/soil-codec
 ```
 
@@ -29,6 +33,10 @@ python3 conformance/python_reference.py \
   --python-core /path/to/soil-core-python \
   --vectors conformance/vectors/binary.json \
   --generate
+python3 conformance/python_reference.py \
+  --python-core /path/to/soil-core-python \
+  --vectors conformance/vectors/json.json \
+  --generate --encoding json
 ```
 
 Review the resulting diff and update the Rust case constructor in `crates/soil-core/tests/conformance.rs` in the same change. Vector updates must not silently weaken existing coverage.
@@ -114,7 +122,7 @@ The modes `storage` and `subscription` run the corresponding scenarios independe
 
 ## Persistent file storage interoperability
 
-`file_storage_python.py` executes the same all-value-type scenario in both directions: Python `FileStorage` writes and Rust verifies, then Rust writes and Python verifies. Both sides apply identical appends, backfills, duplicate timestamps and deletions, reopen the directory and compare four queries against their independent `InMemoryStorage` reference. Special path components and the exact Python/Swift binary layout are included. The script retains the original `maximumFileSize=None` exchange and adds a 60-byte segmented exchange in both directions. It repeats the segmented exchange with `BinarySampleFileFormat(fileName="values.data.bin")` on both sides. For each pinned scenario it compares every relative file path between the Python and Rust directories; the current scenarios produce nine identical files each, including canonical default and custom-format segments. Comparison prunes implementation-specific empty nodes.
+`file_storage_python.py` executes the same all-value-type scenario in both directions: Python `FileStorage` writes and Rust verifies, then Rust writes and Python verifies. Both sides apply identical appends, backfills, duplicate timestamps and deletions, reopen the directory and compare four queries against their independent `InMemoryStorage` reference. Special path components and the exact Python/Swift binary layout are included. The script retains the original `maximumFileSize=None` exchange and adds a 60-byte segmented exchange in both directions. It repeats the segmented exchange with `BinarySampleFileFormat(fileName="values.data.bin")`, `BinarySampleFileFormat(valueEncoding=JsonEncoding())` and `TextSampleFileFormat()` on both sides. For each pinned scenario it compares every relative file path between the Python and Rust directories; default and custom-name binary scenarios produce nine identical files each, while binary-JSON and text produce eleven each. Comparison prunes implementation-specific empty nodes.
 
 `file_storage_live_python.py` starts a Rust `HostedStorage` with `FileStorage`, writes through a Python `RemoteStorage`, stops the process, starts a new process on the same directory and verifies reading and deletion through a new connection.
 
@@ -128,7 +136,7 @@ python3 conformance/file_storage_live_python.py \
   --rust-binary target/debug/soil-storage-node
 ```
 
-The file checks demonstrate controlled-restart persistence and Python interoperability. Durability tests exercise append, rollover, rewrite, delete and reopen for every policy, but are not crash or power-loss proof and do not provide multi-segment transactions or multi-process access. They use the default `EscapedFileNaming`; Rust also accepts a custom `Arc<dyn FileNaming>` through `with_naming` and `with_maximum_file_size_and_naming`. A custom strategy must reversibly and canonically map components to safe single path components, and the same strategy is required to reopen its directories. Empty, absolute, parent-relative and separator-containing names are rejected. Custom naming and custom format implementations are covered by Rust unit tests; the Python exchange additionally covers a custom binary file name and its segments. The JSON-based text format remains open.
+The file checks demonstrate controlled-restart persistence and Python interoperability. Durability tests exercise append, rollover, rewrite, delete and reopen for every policy, but are not crash or power-loss proof and do not provide multi-segment transactions or multi-process access. They use the default `EscapedFileNaming`; Rust also accepts a custom `Arc<dyn FileNaming>` through `with_naming` and `with_maximum_file_size_and_naming`. A custom strategy must reversibly and canonically map components to safe single path components, and the same strategy is required to reopen its directories. Empty, absolute, parent-relative and separator-containing names are rejected. Custom naming and custom format implementations are covered by Rust unit tests; the Python exchange additionally covers a custom binary file name, JSON values in binary sample files and editable JSON-lines text files with their segments.
 
 ## Subscription vectors
 
@@ -199,7 +207,7 @@ The pinned Java and Swift references do not provide `CompositeComponent` or `Sto
 
 `crates/soil-core/src/adapters/remote_storage/response_tests.rs` runs response timeout, EOF, transport-error, count, late-chunk and missing-count cases in both sequential and pipelined modes. Incomplete responses remain best-effort successes. A response without a count uses the configured idle timeout, so a later count can still be considered.
 
-`crates/soil-core/tests/parser_robustness.rs` covers arbitrary inputs without panics, strict message prefixes, overlong VarInt acceptance with canonical re-encoding, upper VarInt boundaries, impossible counts, excessive nesting, fragmentation, payload sync bytes, invalid lengths, incomplete frames and custom sync sequences. `data_message_splitter.rs` additionally checks sample-count/VarInt boundaries, variable-width values and empty trees.
+`crates/soil-core/tests/parser_robustness.rs` covers arbitrary binary and JSON inputs without panics, strict binary message prefixes, overlong VarInt acceptance with canonical re-encoding, upper VarInt boundaries, impossible counts, excessive nesting, fragmentation, payload sync bytes, invalid lengths, incomplete frames and custom sync sequences. `data_message_splitter.rs` additionally checks sample-count/VarInt boundaries, variable-width values and empty trees.
 
 The separate `fuzz/` workspace contains `binary_decode`, `framing` and `file_storage` targets. The file-storage target exercises arbitrary bytes in two independent temporary directories: one with `samples.bin` and one with `samples.bin` plus `samples-1700000000.000.bin`. It calls read and accept through the public `FileStorage` API, checks the per-segment corruption guarantees, verifies that unreadable input is not overwritten and asserts that no additional files are created. A corrupt newest segment must reject the append without changing either file; if only the older segment is corrupt, an append confined to the newest segment may succeed. CI installs `cargo-fuzz` 0.13.2 and runs each target for 10,000 iterations with seed 1 and a 4,096-byte input limit. Stable Rust is used with `--sanitizer none`; these are bounded smoke checks, not an ASAN campaign or exhaustive proof.
 
@@ -251,5 +259,5 @@ uv tool run ruff check conformance
 ## Planned extensions
 
 - Larger cross-language differential fuzz campaigns
-- JSON and Compact JSON vectors
+- Compact JSON and Protobuf vectors
 - Hosted Java/Swift composition and additional Swift interoperability runners

@@ -11,6 +11,8 @@ pub enum EncodeError {
     NestingLimitExceeded,
     #[error("length does not fit into the wire format")]
     LengthOverflow,
+    #[error("invalid value: {0}")]
+    InvalidValue(String),
 }
 
 #[derive(Debug, Error, Clone, Eq, PartialEq)]
@@ -29,6 +31,8 @@ pub enum DecodeError {
     LengthOverflow,
     #[error("nesting limit exceeded")]
     NestingLimitExceeded,
+    #[error("invalid JSON: {0}")]
+    InvalidJson(String),
     #[error(transparent)]
     Timestamp(#[from] TimestampError),
 }
@@ -82,6 +86,28 @@ impl BinaryEncoding {
 impl Default for BinaryEncoding {
     fn default() -> Self {
         Self::new(256)
+    }
+}
+
+impl super::ValueEncoding for BinaryEncoding {
+    fn encode_value(&self, value: &Value) -> Result<Bytes, EncodeError> {
+        BinaryEncoding::encode_value(self, value)
+    }
+
+    fn decode_value(&self, data: Bytes) -> Result<Value, DecodeError> {
+        BinaryEncoding::decode_value(self, data)
+    }
+
+    fn encode_value_content(&self, value: &Value) -> Result<Bytes, EncodeError> {
+        BinaryEncoding::encode_value_content(self, value)
+    }
+
+    fn decode_value_content(
+        &self,
+        data: Bytes,
+        value_type: ValueType,
+    ) -> Result<Value, DecodeError> {
+        BinaryEncoding::decode_value_content(self, data, value_type)
     }
 }
 

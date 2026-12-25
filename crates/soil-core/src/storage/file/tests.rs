@@ -6,7 +6,7 @@ use bytes::{Bytes, BytesMut};
 use super::test_support::{TestDirectory, example_tree, pruned, time, values};
 use super::{
     BinarySampleFileFormat, EscapedFileNaming, FileDurability, FileNaming, FileStorage,
-    FileStorageConfig, SampleFileFormat,
+    FileStorageConfig, SampleFileFormat, TextSampleFileFormat,
 };
 use crate::components::{Provider, Storage};
 use crate::encoding::BinaryEncoding;
@@ -281,6 +281,37 @@ fn custom_binary_file_name_is_used_for_segments_and_reopen() {
             .unwrap()
             .total_samples(),
         0
+    );
+}
+
+#[test]
+fn text_format_reads_edited_files_and_appends_in_storage_order() {
+    let temporary = TestDirectory::new();
+    let directory = temporary.storage_directory();
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(
+        directory.join("samples.txt"),
+        b"\n1002 [\"integer\",2]\r\n\n1001 [\"integer\",1]\n",
+    )
+    .unwrap();
+    let format = || Arc::new(TextSampleFileFormat::new()) as Arc<dyn SampleFileFormat>;
+    let storage = FileStorage::with_format(&directory, format()).unwrap();
+    let path = Path::empty();
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(1), Value::Integer(2)]
+    );
+    accept_value(&storage, &path, 3, 2000.0).unwrap();
+    assert_eq!(
+        values(&storage, &path),
+        vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)]
+    );
+    drop(storage);
+
+    let reopened = FileStorage::with_format(&directory, format()).unwrap();
+    assert_eq!(
+        values(&reopened, &path),
+        vec![Value::Integer(1), Value::Integer(2), Value::Integer(3)]
     );
 }
 

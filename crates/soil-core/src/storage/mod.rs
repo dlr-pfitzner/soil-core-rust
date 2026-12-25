@@ -7,7 +7,7 @@ mod query;
 pub use error::StorageError;
 pub use file::{
     BinarySampleFileFormat, EscapedFileNaming, FileDurability, FileNaming, FileStorage,
-    FileStorageConfig, SampleFileFormat,
+    FileStorageConfig, SampleFileFormat, TextSampleFileFormat,
 };
 pub use memory::{CurrentStateStorage, MemoryStorage, SharedStorage};
 pub use query::Query;
