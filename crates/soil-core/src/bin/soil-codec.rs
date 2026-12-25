@@ -1,7 +1,9 @@
 use bytes::Bytes;
-use soil_core::encoding::{BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding};
+use soil_core::encoding::{
+    BinaryEncoding, CompactJsonEncoding, JsonEncoding, MessageEncoding, ProtobufEncoding,
+};
 
-const USAGE: &str = "usage: soil-codec decode <hex> [binary|json|compact-json]";
+const USAGE: &str = "usage: soil-codec decode <hex> [binary|json|compact-json|protobuf]";
 
 fn roundtrip(
     encoding: &dyn MessageEncoding,
@@ -25,6 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "binary" => roundtrip(&BinaryEncoding::default(), data)?,
                 "json" => roundtrip(&JsonEncoding::new(), data)?,
                 "compact-json" => roundtrip(&CompactJsonEncoding::new(), data)?,
+                "protobuf" => roundtrip(&ProtobufEncoding::default(), data)?,
                 _ => return Err(USAGE.into()),
             };
             println!("{}", hex::encode(encoded));

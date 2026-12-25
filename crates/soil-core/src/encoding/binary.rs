@@ -33,6 +33,8 @@ pub enum DecodeError {
     NestingLimitExceeded,
     #[error("invalid JSON: {0}")]
     InvalidJson(String),
+    #[error("invalid protobuf: {0}")]
+    InvalidProtobuf(String),
     #[error(transparent)]
     Timestamp(#[from] TimestampError),
 }
