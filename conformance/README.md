@@ -262,6 +262,8 @@ The pinned Java and Swift references do not provide `CompositeComponent` or `Sto
 
 ## Response and parser hardening
 
+`crates/soil-core/src/components/convenience_tests.rs` covers the sync/async receiver, provider and storage defaults and the generic node helpers. Query-recording tests check exact paths, intervals, depths and counts, including the normative current-value query with `count = 1` and no start/end. Behavioral tests cover relative node paths, null versus missing values, future-dated samples, history/tree deletion and all 15 typed child factories. The pinned Python reference uses `Timestamp.current()` for some of these convenience methods; Rust follows the normative `Docs/Messages.md` definition and the Java/Swift behavior instead, as recorded in the compatibility profile.
+
 `crates/soil-core/src/adapters/remote_storage/response_tests.rs` runs response timeout, EOF, transport-error, count, late-chunk and missing-count cases in both sequential and pipelined modes. Incomplete responses remain best-effort successes. A response without a count uses the configured idle timeout, so a later count can still be considered.
 
 `crates/soil-core/tests/parser_robustness.rs` covers arbitrary binary, standard JSON and Compact JSON inputs without panics, strict binary message prefixes, overlong VarInt acceptance with canonical re-encoding, upper VarInt boundaries, impossible counts, excessive nesting, fragmentation, payload sync bytes, invalid lengths, incomplete frames and custom sync sequences. `data_message_splitter.rs` additionally checks sample-count/VarInt boundaries, variable-width values and empty trees.

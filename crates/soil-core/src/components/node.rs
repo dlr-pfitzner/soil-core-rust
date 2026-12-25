@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use crate::components::path::join;
 use crate::components::{AsyncProvider, AsyncReceiver, AsyncStorage, ComponentError};
 use crate::storage::Query;
-use crate::{Path, SampleTree};
+use crate::{Path, Sample, SampleTree, Timestamp, Value};
 
 #[derive(Clone)]
 pub struct ReceiverNode {
@@ -30,6 +30,34 @@ impl ReceiverNode {
         let mut path = self.path.clone();
         path.push(name);
         Self::new(self.receiver.clone(), path)
+    }
+
+    pub async fn set(
+        &self,
+        value: Value,
+        timestamp: Option<Timestamp>,
+    ) -> Result<(), ComponentError> {
+        self.receiver
+            .accept_value(value, self.path.clone(), timestamp)
+            .await
+    }
+
+    pub async fn set_null(&self) -> Result<(), ComponentError> {
+        self.set(Value::Null, None).await
+    }
+
+    pub async fn set_sample(&self, sample: Sample) -> Result<(), ComponentError> {
+        self.receiver.accept_sample(sample, self.path.clone()).await
+    }
+
+    pub async fn set_samples(&self, samples: Vec<Sample>) -> Result<(), ComponentError> {
+        self.receiver
+            .accept_samples(samples, self.path.clone())
+            .await
+    }
+
+    pub async fn set_tree(&self, tree: SampleTree) -> Result<(), ComponentError> {
+        self.accept(tree, Path::empty()).await
     }
 
     pub async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
@@ -67,6 +95,32 @@ impl ProviderNode {
         let mut path = self.path.clone();
         path.push(name);
         Self::new(self.provider.clone(), path)
+    }
+
+    pub async fn sample(
+        &self,
+        before_or_at: Option<Timestamp>,
+    ) -> Result<Option<Sample>, ComponentError> {
+        self.provider.sample(self.path.clone(), before_or_at).await
+    }
+
+    pub async fn current_sample(&self) -> Result<Option<Sample>, ComponentError> {
+        self.provider.current_sample(self.path.clone()).await
+    }
+
+    pub async fn current_value(&self) -> Result<Option<Value>, ComponentError> {
+        Ok(self.current_sample().await?.map(|sample| sample.value))
+    }
+
+    pub async fn current_tree(&self, depth: Option<u64>) -> Result<SampleTree, ComponentError> {
+        self.provider.current_tree(self.path.clone(), depth).await
+    }
+
+    pub async fn is_null(&self) -> Result<Option<bool>, ComponentError> {
+        Ok(self
+            .current_value()
+            .await?
+            .map(|value| matches!(value, Value::Null)))
     }
 
     pub async fn read(&self, mut query: Query) -> Result<SampleTree, ComponentError> {
@@ -115,6 +169,53 @@ impl StorageNode {
         Self::new(self.storage.clone(), path)
     }
 
+    pub async fn set(
+        &self,
+        value: Value,
+        timestamp: Option<Timestamp>,
+    ) -> Result<(), ComponentError> {
+        self.receiver().set(value, timestamp).await
+    }
+
+    pub async fn set_null(&self) -> Result<(), ComponentError> {
+        self.receiver().set_null().await
+    }
+
+    pub async fn set_sample(&self, sample: Sample) -> Result<(), ComponentError> {
+        self.receiver().set_sample(sample).await
+    }
+
+    pub async fn set_samples(&self, samples: Vec<Sample>) -> Result<(), ComponentError> {
+        self.receiver().set_samples(samples).await
+    }
+
+    pub async fn set_tree(&self, tree: SampleTree) -> Result<(), ComponentError> {
+        self.receiver().set_tree(tree).await
+    }
+
+    pub async fn sample(
+        &self,
+        before_or_at: Option<Timestamp>,
+    ) -> Result<Option<Sample>, ComponentError> {
+        self.provider().sample(before_or_at).await
+    }
+
+    pub async fn current_sample(&self) -> Result<Option<Sample>, ComponentError> {
+        self.provider().current_sample().await
+    }
+
+    pub async fn current_value(&self) -> Result<Option<Value>, ComponentError> {
+        self.provider().current_value().await
+    }
+
+    pub async fn current_tree(&self, depth: Option<u64>) -> Result<SampleTree, ComponentError> {
+        self.provider().current_tree(depth).await
+    }
+
+    pub async fn is_null(&self) -> Result<Option<bool>, ComponentError> {
+        self.provider().is_null().await
+    }
+
     pub async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
         self.receiver().accept(tree, path).await
     }
@@ -126,6 +227,15 @@ impl StorageNode {
     pub async fn delete(&self, mut query: Query) -> Result<(), ComponentError> {
         query.path = join(&self.path, &query.path);
         self.storage.delete(query).await
+    }
+
+    pub async fn delete_history(&self) -> Result<(), ComponentError> {
+        self.delete(Query::new(Path::empty()).with_depth(Some(0)))
+            .await
+    }
+
+    pub async fn delete_tree(&self) -> Result<(), ComponentError> {
+        self.delete(Query::new(Path::empty())).await
     }
 }
 

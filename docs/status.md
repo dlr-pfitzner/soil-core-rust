@@ -18,7 +18,8 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Hosted and remote storage over TCP, UDP and WebSocket
 - Hierarchical subscriptions and observable storage with per-connection rules
 - Hosted and remote observable storage over TCP with response/update demultiplexing
-- Generic and typed receiver, provider and storage node views for Int, Double, String, Data and Path
+- Sync/async receiver, provider and storage convenience defaults for values, samples, current trees and deletion
+- Generic and typed receiver, provider and storage node views for Int, Double, String, Data and Path, including node helpers and typed child factories
 - Nodes and composition with mounts, bidirectional path routing, observable proxies, rule history and `resubscribe`
 - Concurrent accept, read, delete and rule-forwarding fan-out with deterministic mount ordering
 - Python-reference composition and TM/TC scenarios ported to Rust, plus remote-adapter loopback coverage
