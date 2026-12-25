@@ -29,6 +29,8 @@ mod composition;
 #[cfg(test)]
 mod composition_tests;
 #[cfg(test)]
+mod convenience_tests;
+#[cfg(test)]
 mod typed_node_tests;
 
 pub use composition::{ComponentRoles, CompositeComponent};

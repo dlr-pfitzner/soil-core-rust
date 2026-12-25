@@ -142,12 +142,7 @@ impl<T: NodeValue> TypedReceiverNode<T> {
         value: T::Owned,
         timestamp: Option<Timestamp>,
     ) -> Result<(), ComponentError> {
-        self.node
-            .accept(
-                SampleTree::of_value(T::into_value(value), timestamp),
-                Path::empty(),
-            )
-            .await
+        self.node.set(T::into_value(value), timestamp).await
     }
 
     pub async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
@@ -193,18 +188,11 @@ impl<T: NodeValue> TypedProviderNode<T> {
     }
 
     pub async fn get(&self) -> Result<Option<T::Owned>, ComponentError> {
-        let result = self
+        Ok(self
             .node
-            .read(
-                Query::new(Path::empty())
-                    .with_depth(Some(0))
-                    .with_count(Some(1)),
-            )
-            .await?;
-        Ok(result
-            .samples
-            .first()
-            .and_then(|sample| T::from_value(&sample.value)))
+            .current_value()
+            .await?
+            .and_then(|value| T::from_value(&value)))
     }
 
     pub async fn read(&self, query: Query) -> Result<SampleTree, ComponentError> {
@@ -318,3 +306,69 @@ pub type DoubleStorageNode = TypedStorageNode<DoubleValue>;
 pub type StringStorageNode = TypedStorageNode<StringValue>;
 pub type DataStorageNode = TypedStorageNode<DataValue>;
 pub type PathStorageNode = TypedStorageNode<PathValue>;
+
+impl ReceiverNode {
+    pub fn int_child(&self, name: &str) -> IntReceiverNode {
+        IntReceiverNode::from_node(self.child(name))
+    }
+
+    pub fn double_child(&self, name: &str) -> DoubleReceiverNode {
+        DoubleReceiverNode::from_node(self.child(name))
+    }
+
+    pub fn string_child(&self, name: &str) -> StringReceiverNode {
+        StringReceiverNode::from_node(self.child(name))
+    }
+
+    pub fn data_child(&self, name: &str) -> DataReceiverNode {
+        DataReceiverNode::from_node(self.child(name))
+    }
+
+    pub fn path_child(&self, name: &str) -> PathReceiverNode {
+        PathReceiverNode::from_node(self.child(name))
+    }
+}
+
+impl ProviderNode {
+    pub fn int_child(&self, name: &str) -> IntProviderNode {
+        IntProviderNode::from_node(self.child(name))
+    }
+
+    pub fn double_child(&self, name: &str) -> DoubleProviderNode {
+        DoubleProviderNode::from_node(self.child(name))
+    }
+
+    pub fn string_child(&self, name: &str) -> StringProviderNode {
+        StringProviderNode::from_node(self.child(name))
+    }
+
+    pub fn data_child(&self, name: &str) -> DataProviderNode {
+        DataProviderNode::from_node(self.child(name))
+    }
+
+    pub fn path_child(&self, name: &str) -> PathProviderNode {
+        PathProviderNode::from_node(self.child(name))
+    }
+}
+
+impl StorageNode {
+    pub fn int_child(&self, name: &str) -> IntStorageNode {
+        IntStorageNode::from_node(self.child(name))
+    }
+
+    pub fn double_child(&self, name: &str) -> DoubleStorageNode {
+        DoubleStorageNode::from_node(self.child(name))
+    }
+
+    pub fn string_child(&self, name: &str) -> StringStorageNode {
+        StringStorageNode::from_node(self.child(name))
+    }
+
+    pub fn data_child(&self, name: &str) -> DataStorageNode {
+        DataStorageNode::from_node(self.child(name))
+    }
+
+    pub fn path_child(&self, name: &str) -> PathStorageNode {
+        PathStorageNode::from_node(self.child(name))
+    }
+}
