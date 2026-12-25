@@ -76,6 +76,14 @@ impl RemoteDataConnection {
         Ok(())
     }
 
+    pub async fn send(&self, message: Message) -> Result<(), ComponentError> {
+        if !self.lifecycle.is_open() {
+            return Err(ComponentError::Closed);
+        }
+        self.sender.lock().await.send(&message).await?;
+        Ok(())
+    }
+
     pub fn set_receiver(&self, receiver: Option<Arc<dyn AsyncReceiver>>) {
         *self.receiver.lock().expect("receiver lock poisoned") = receiver;
     }
@@ -218,15 +226,7 @@ async fn deliver_shared(
 #[async_trait]
 impl AsyncReceiver for RemoteDataConnection {
     async fn accept(&self, tree: SampleTree, path: Path) -> Result<(), ComponentError> {
-        if !self.lifecycle.is_open() {
-            return Err(ComponentError::Closed);
-        }
-        self.sender
-            .lock()
-            .await
-            .send(&Message::data(path, tree))
-            .await?;
-        Ok(())
+        self.send(Message::data(path, tree)).await
     }
 }
 
