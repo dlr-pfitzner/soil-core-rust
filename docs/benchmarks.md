@@ -20,6 +20,7 @@ Criterion output is written under `target/criterion` and is not committed.
 | --- | --- | --- |
 | `binary` | One small double value with path and timestamp | Per-message overhead for many devices |
 | `binary` | 40 children with 25 nested samples each | Bulk encoding and decoding for one large device |
+| `binary` | One leaf containing 1,000 samples | Sorted-tree encoding and decoding without per-child sorting noise |
 | `framing` | 128 frames with 64, 1,024 or 65,535 bytes each | Small-frame overhead and large-buffer throughput |
 | `storage` | Batch-write, query, delete-all and delete-newest with 1,000 samples | Storage algorithm and allocation overhead |
 | `file_storage` | Single-file and 256-byte segmented batch/single append, full/selective queries and backfill with 1,000 samples, plus append/backfill durability-policy comparisons | File encoding, segment overhead, selective I/O, rewrite costs and opt-in sync overhead |
@@ -54,6 +55,23 @@ Name normalization now returns an already NFC-normalized string without running 
 | Decode 1,000 nested samples | 870.54 / 831.71 µs | 484.57 / 477.53 µs | 42.6–44.3% |
 
 The corresponding encode workloads remained within their run-to-run noise. These are preliminary single-environment measurements, not a universal performance guarantee.
+
+## Sorted binary-tree fast paths
+
+Environment: Rust 1.100.1, Linux 6.18.62 x86_64, Intel Xeon Platinum 8581C at 2.30 GHz, Criterion 0.5.1 and the optimized bench profile. Three alternating baseline and optimized pairs were pinned to one CPU with `taskset -c 0`. Each workload used 30 measured samples, two seconds of warmup and four seconds of measurement. The new benchmark case was applied unchanged to both revisions for the comparison:
+
+```bash
+taskset -c 0 cargo bench -p soil-core --bench codec -- flat_1000 --sample-size 30 --warm-up-time 2 --measurement-time 4
+```
+
+The encoder now checks for nondecreasing timestamp order and allocates and sorts a temporary sample list only when required. The decoder constructs the tree directly only for strictly increasing, unique timestamps; all other inputs retain the existing duplicate resolution and name normalization. Tests cover identical wire output for unsorted input, duplicate resolution and child-name normalization. Central Criterion estimates were:
+
+| Workload | `main` run 1 / 2 / 3 | Optimized run 1 / 2 / 3 | Reduction |
+| --- | ---: | ---: | ---: |
+| Encode one leaf with 1,000 samples | 79.487 / 79.125 / 79.431 µs | 78.283 / 72.301 / 75.712 µs | 1.5–8.6% |
+| Decode one leaf with 1,000 samples | 481.37 / 495.37 / 477.21 µs | 461.44 / 454.71 / 460.94 µs | 3.4–8.2% |
+
+The existing 40-children-by-25-samples case did not show a consistent direction across runs, so no improvement is claimed for that layout. These are preliminary single-environment measurements, not a universal performance guarantee.
 
 ## Local storage sanity check
 

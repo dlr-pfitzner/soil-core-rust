@@ -257,13 +257,25 @@ impl Encoder {
         Ok(())
     }
 
+    fn encode_sample(&mut self, sample: &Sample, depth: usize) -> Result<(), EncodeError> {
+        self.output.put_u8(
+            sample.value.value_type() as u8 | if sample.timestamp.is_some() { 0x80 } else { 0 },
+        );
+        if let Some(timestamp) = sample.timestamp {
+            self.encode_timestamp(timestamp);
+        }
+        self.encode_value_content(&sample.value, depth)
+    }
+
     fn encode_tree(&mut self, tree: &SampleTree, depth: usize) -> Result<(), EncodeError> {
         self.ensure_nesting(depth)?;
-        let mut samples: Vec<&Sample> = tree.samples.iter().collect();
-        samples.sort_by(|left, right| compare_timestamps(left.timestamp, right.timestamp));
+        let sorted = tree
+            .samples
+            .windows(2)
+            .all(|pair| !compare_timestamps(pair[0].timestamp, pair[1].timestamp).is_gt());
 
         let child_count = tree.children.len();
-        let sample_count = samples.len();
+        let sample_count = tree.samples.len();
         let mut header = 0u8;
         if child_count < 15 {
             header |= (child_count as u8) << 4;
@@ -282,14 +294,16 @@ impl Encoder {
         if sample_count >= 15 {
             self.encode_length(sample_count)?;
         }
-        for sample in samples {
-            self.output.put_u8(
-                sample.value.value_type() as u8 | if sample.timestamp.is_some() { 0x80 } else { 0 },
-            );
-            if let Some(timestamp) = sample.timestamp {
-                self.encode_timestamp(timestamp);
+        if sorted {
+            for sample in &tree.samples {
+                self.encode_sample(sample, depth)?;
             }
-            self.encode_value_content(&sample.value, depth)?;
+        } else {
+            let mut samples: Vec<&Sample> = tree.samples.iter().collect();
+            samples.sort_by(|left, right| compare_timestamps(left.timestamp, right.timestamp));
+            for sample in samples {
+                self.encode_sample(sample, depth)?;
+            }
         }
         for (name, child) in &tree.children {
             self.encode_string(name)?;
@@ -541,13 +555,20 @@ impl Decoder {
         for _ in 0..sample_count {
             samples.push(self.read_sample(depth)?);
         }
+        let sorted_unique = samples
+            .windows(2)
+            .all(|pair| compare_timestamps(pair[0].timestamp, pair[1].timestamp).is_lt());
         let mut children = std::collections::BTreeMap::new();
         for _ in 0..child_count {
             let name = self.read_name()?;
             let child = self.read_tree(depth + 1)?;
             children.insert(name, child);
         }
-        Ok(SampleTree::new(samples, children))
+        if sorted_unique {
+            Ok(SampleTree { samples, children })
+        } else {
+            Ok(SampleTree::new(samples, children))
+        }
     }
 }
 
@@ -675,6 +696,77 @@ mod tests {
         );
         assert_eq!(message.data.total_samples(), 30);
         round_trip(&message);
+    }
+
+    #[test]
+    fn encoding_sorts_unsorted_samples_to_the_same_wire_format() {
+        let encoding = BinaryEncoding::default();
+        let first = Sample::new(Value::Integer(1), Some(Timestamp::from_unix_micros(1)));
+        let second = Sample::new(Value::Integer(2), Some(Timestamp::from_unix_micros(2)));
+        let sorted = Message::data(
+            Path::from(["device"]),
+            SampleTree {
+                samples: vec![first.clone(), second.clone()],
+                children: BTreeMap::new(),
+            },
+        );
+        let unsorted = Message::data(
+            Path::from(["device"]),
+            SampleTree {
+                samples: vec![second, first],
+                children: BTreeMap::new(),
+            },
+        );
+        assert_eq!(
+            encoding.encode(&unsorted).unwrap(),
+            encoding.encode(&sorted).unwrap()
+        );
+    }
+
+    #[test]
+    fn decoding_preserves_duplicate_sample_resolution() {
+        let encoding = BinaryEncoding::default();
+        let message = Message::data(
+            Path::from(["device"]),
+            SampleTree {
+                samples: vec![
+                    Sample::new(Value::Integer(1), Some(Timestamp::from_unix_micros(2))),
+                    Sample::new(Value::Integer(2), Some(Timestamp::from_unix_micros(1))),
+                    Sample::new(Value::Integer(3), Some(Timestamp::from_unix_micros(2))),
+                ],
+                children: BTreeMap::new(),
+            },
+        );
+        let decoded = encoding.decode(encoding.encode(&message).unwrap()).unwrap();
+        assert_eq!(
+            decoded.data.samples,
+            vec![
+                Sample::new(Value::Integer(2), Some(Timestamp::from_unix_micros(1))),
+                Sample::new(Value::Integer(3), Some(Timestamp::from_unix_micros(2))),
+            ]
+        );
+    }
+
+    #[test]
+    fn decoding_sorted_samples_still_normalizes_child_names() {
+        let encoding = BinaryEncoding::default();
+        let mut children = BTreeMap::new();
+        children.insert(
+            "e\u{301}".to_owned(),
+            SampleTree::of_value(Value::Integer(7), Some(Timestamp::from_unix_micros(1))),
+        );
+        let message = Message::data(
+            Path::from(["device"]),
+            SampleTree {
+                samples: vec![Sample::new(
+                    Value::Integer(1),
+                    Some(Timestamp::from_unix_micros(1)),
+                )],
+                children,
+            },
+        );
+        let decoded = encoding.decode(encoding.encode(&message).unwrap()).unwrap();
+        assert!(decoded.data.children.contains_key("\u{e9}"));
     }
 
     #[test]
