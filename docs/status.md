@@ -20,6 +20,7 @@ The Rust implementation is an **alpha with a broad vertical slice**, not a featu
 - Hosted and remote observable storage over TCP with response/update demultiplexing
 - Sync/async receiver, provider and storage convenience defaults for values, samples, current trees and deletion
 - `ValueConvertible` and `SampleTreeConvertible` with exact primitive/container conversions, custom representations, sample/tree helpers and object-safe sync/async component extensions
+- `TreeStorageNode<T>` with nested custom-tree set/get, partial updates, null/delete operations and `tree_node`/`tree_child` factories
 - Generic and typed receiver, provider and storage node views for Int, Double, String, Data and Path, including node helpers and typed child factories
 - Simple/default receiver logging and hierarchical storage logging with five levels, timestamped string entries, persisted level state and dynamic inheritance, plus no-op and replaceable optional logger wrappers with reference-focused tests
 - Nodes and composition with mounts, bidirectional path routing, observable proxies, rule history and `resubscribe`
